@@ -1,0 +1,250 @@
+// Traps: what brings a processor from a program into the kernel, or stops the kernel for a moment. That is a system call, an interrupt of a
+// device or of the clock, or something that the program may not do. In place of xv6's `trap.c`, and of the start of a process in `proc.c`.
+#import "Calls.wyv"
+#import "Clock.wyv"
+#import "Families.wyv"
+#import "Folders.wyv"
+#import "Inodes.wyv"
+#import "Locks.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+#import "Programs.wyv"
+#import "Space.wyv"
+#import "Tables.wyv"
+
+/// kernel/registers.S
+@interface Registers : CLibrary
+/// `IN_KERNEL` says where the last trap came from, and `INTERRUPTS_AFTER` if interrupts come after going back.
+@symbol("read_status")
++ (UInt64)status;
+@symbol("write_status")
++ (void)setStatus:(UInt64)status;
+@symbol("read_cause")
++ (UInt64)cause;
+/// The address that was asked for, if it was about one
+@symbol("read_value")
++ (UInt64)value;
+/// The instruction to go back to
+@symbol("read_next")
++ (UInt64)next;
+@symbol("write_next")
++ (void)setNext:(UInt64)next;
+@symbol("read_table")
++ (UInt64)table;
+@symbol("read_time")
++ (UInt64)time;
+/// The next interrupt of the clock is at that time. This also ends the one there is.
+@symbol("write_alarm")
++ (void)setAlarm:(UInt64)time;
+@symbol("read_processor")
++ (UInt64)processor;
+/// From here on traps come to `inKernel`, and to `ofProgram`.
+@symbol("trap_in_kernel")
++ (void)trapInKernel;
+@symbol("trap_in_program")
++ (void)trapInProgram;
+/// Where `ofProgram` is
+@symbol("trap_entry")
++ (UInt64)entry;
+/// Goes to the program that has this table. It does not return.
+@symbol("trap_leave")
++ (void)leaveTo:(UInt64)table;
+@end
+
+/// What is still in C: the devices, and what is printed.
+@interface TrapMemory : CLibrary
+/// Which device interrupts, or 0
+@symbol("trap_claim")
++ (UInt64)claim;
+@symbol("trap_complete")
++ (void)complete:(UInt64)device;
+@symbol("trap_device")
++ (void)serve:(UInt64)device;
+@symbol("trap_unexpected")
++ (void)sayUnexpected:(UInt64)cause at:(UInt64)next value:(UInt64)value of:(UInt64)process;
+/// Where the path of the first program is, and the list of what it gets
+@symbol("trap_first_path")
++ (UInt64)firstPath;
+@symbol("trap_first_list")
++ (UInt64)firstList;
+@symbol("trap_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 NOT_OF_A_PROGRAM = 0;
+const UInt64 NOT_OF_THE_KERNEL = 1;
+const UInt64 INTERRUPTED_TWICE = 2;
+const UInt64 KERNEL_DID_WRONG = 3;
+const UInt64 NO_FIRST_PROGRAM = 4;
+const UInt64 CAME_BACK = 5;
+
+/// Bits of the status
+const UInt64 INTERRUPTS_AFTER = 1 << 5;
+const UInt64 IN_KERNEL = 1 << 8;
+
+/// Causes: the first bit is for interrupts
+const UInt64 OF_A_CALL = 8;
+const UInt64 READS_WHAT_IS_MISSING = 13;
+const UInt64 WRITES_WHAT_IS_MISSING = 15;
+const UInt64 OF_THE_CLOCK = 0x8000000000000005;
+const UInt64 OF_A_DEVICE = 0x8000000000000009;
+
+/// About a tenth of a second
+const UInt64 ONE_TICK = 1000000;
+
+/// What RISC-V calls Sv39, in the register for the table
+const UInt64 THREE_LEVELS = 8 << 60;
+
+/// The begin of the frame of a process: what trampoline.S needs to come into the kernel
+@interface FrameWords : Device
+@property UInt64 kernelTable;
+@property UInt64 kernelStack;
+@property UInt64 entry;
+@property UInt64 next;
+@property UInt64 processor;
+@end
+
+@interface Traps
+/// Each processor calls this once, before its first interrupt.
++ (void)start;
+/// trampoline.S comes here from a program, and goes back to it with the answer: the register for its table.
++ (UInt64)ofProgram;
+/// kernelvec.S comes here from the kernel.
++ (void)inKernel;
+/// The first thing that a new process does, in its first turn
++ (void)begin;
+@end
+
+@implementation Traps
+
++ (void)start { [Registers trapInKernel]; }
+
+/// The register for the table of a process
++ (UInt64)registerFor:(Process)process { return THREE_LEVELS | [process table].place >> 12; }
+
++ (void)clock
+{
+    // one processor counts for all
+    if ([Registers processor] == 0) { [Clock tick]; }
+    [Registers setAlarm:[Registers time] + ONE_TICK];
+}
+
+/// `NO` if the cause is no interrupt.
++ (BOOL)serve:(UInt64)cause
+{
+    if (cause == OF_THE_CLOCK) {
+        [Traps clock];
+        return YES;
+    }
+    if (cause != OF_A_DEVICE) { return NO; }
+    // another processor may have been faster: then there is none
+    UInt64 device = [TrapMemory claim];
+    if (device != 0) {
+        [TrapMemory serve:device];
+        [TrapMemory complete:device];
+    }
+    return YES;
+}
+
+/// Has the program only used memory that it was promised and has not got yet? It gets it now.
++ (BOOL)gives:(Process)process for:(UInt64)cause
+{
+    if (cause != READS_WHAT_IS_MISSING && cause != WRITES_WHAT_IS_MISSING) { return NO; }
+    Page page = [Tables missing:(Address){.value = [Registers value]} in:[process table] size:[process size]];
+    return [page isThere];
+}
+
+/// All is ready to leave for the program.
++ (void)prepare:(Process)process
+{
+    // a trap here would go where only those of a program may
+    [Processors letInterruptsWait];
+    [Registers trapInProgram];
+    KinWords *kin = [KinWords at:process.place];
+    FrameWords *frame = [FrameWords at:kin.frame];
+    frame.kernelTable = [Registers table];
+    frame.kernelStack = kin.stack + PAGE;
+    frame.entry = [Registers entry];
+    frame.processor = [Registers processor];
+    UInt64 status = [Registers status];
+    if ((status & IN_KERNEL) != 0) { status -= IN_KERNEL; }
+    [Registers setStatus:status | INTERRUPTS_AFTER];
+    [Registers setNext:frame.next];
+}
+
+/// Who was asked to end does so before it is a program again.
++ (void)endIfKilled:(Process)process
+{
+    if ([process isKilled]) { [Families endWith:0xffffffff]; }
+}
+
++ (UInt64)ofProgram
+{
+    if (([Registers status] & IN_KERNEL) != 0) { [TrapMemory stopFor:NOT_OF_A_PROGRAM]; }
+    [Registers trapInKernel];
+    Process me = [Process running];
+    KinWords *kin = [KinWords at:me.place];
+    FrameWords *frame = [FrameWords at:kin.frame];
+    frame.next = [Registers next];
+    UInt64 cause = [Registers cause];
+    if (cause == OF_A_CALL) {
+        [Traps endIfKilled:me];
+        // after the instruction that asked, which has 4 bytes
+        frame.next = frame.next + 4;
+        // an interrupt changes the registers, which nobody needs any more
+        [Processors letInterruptsCome];
+        [Calls answer];
+    } else if (![Traps serve:cause] && ![Traps gives:me for:cause]) {
+        [TrapMemory sayUnexpected:cause at:[Registers next] value:[Registers value] of:me.place];
+        [Processes kill:me];
+    }
+    [Traps endIfKilled:me];
+    if (cause == OF_THE_CLOCK) { [Processes yield]; }
+    [Traps prepare:me];
+    return [Traps registerFor:me];
+}
+
++ (void)inKernel
+{
+    UInt64 next = [Registers next];
+    UInt64 status = [Registers status];
+    UInt64 cause = [Registers cause];
+    if ((status & IN_KERNEL) == 0) { [TrapMemory stopFor:NOT_OF_THE_KERNEL]; }
+    if ([Processors interruptsAreOn] != 0) { [TrapMemory stopFor:INTERRUPTED_TWICE]; }
+    if (![Traps serve:cause]) {
+        [TrapMemory sayUnexpected:cause at:next value:[Registers value] of:0];
+        [TrapMemory stopFor:KERNEL_DID_WRONG];
+    }
+    if (cause == OF_THE_CLOCK && [Process running].place != 0) { [Processes yield]; }
+    // others may have had their traps meanwhile
+    [Registers setNext:next];
+    [Registers setStatus:status];
+}
+
+/// The first process of all: the disk can only be read by a process, as it has to wait for it.
++ (void)startSystem
+{
+    [Space readFrom:FIRST_DISK];
+    DiskWords *disk = [DiskWords at:[DiskMemory words]];
+    [Logs startAt:disk.logStart of:FIRST_DISK];
+    [Inodes reclaimOf:FIRST_DISK];
+    Int64 count = [Programs run:[TrapMemory firstPath] with:[TrapMemory firstList]];
+    if (count < 0) { [TrapMemory stopFor:NO_FIRST_PROGRAM]; }
+    ProcessOwnWords *words = [ProcessOwnWords at:[Process running].place];
+    Word *answer = [Word at:words.frame + ARGUMENTS];
+    answer.value = (UInt64)count;
+}
+
++ (void)begin
+{
+    Process me = [Process running];
+    // the processor took it to give this process its turn
+    [Locks give:[me lock]];
+    if ([Families startsSystem:me]) { [Traps startSystem]; }
+    [Traps prepare:me];
+    [Registers leaveTo:[Traps registerFor:me]];
+    [TrapMemory stopFor:CAME_BACK];
+}
+
+@end

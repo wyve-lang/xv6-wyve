@@ -2,6 +2,7 @@
 
 #include "types.h"
 #include "param.h"
+#include "memlayout.h"
 #include "spinlock.h"
 #include "riscv.h"
 #include "proc.h"
@@ -57,7 +58,6 @@ kalloc(void)
 
 // wyve/Tables.wyv. What is a `Table`, a `Page` or an `Address` there is a number of 64 bits here. Only numbers of 64 bits and bools go from one side to the other: how one of 32 bits is passed on RISC-V is not
 // something that wyvec knows yet.
-uint64 Tables_missing_in_size_(uint64, uint64, uint64);
 _Bool Tables_to_in_size_from_count_(uint64, uint64, uint64, uint64, uint64);
 _Bool Tables_from_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
 uint64 Tables_kernel(void);
@@ -130,12 +130,6 @@ copyin(pagetable_t t, uint64 psz, char *dst, uint64 srcva, uint64 len)
   return Tables_from_in_size_to_count_(srcva, (uint64)t, psz, (uint64)dst, len) ? 0 : -1;
 }
 
-uint64
-vmfault(pagetable_t t, uint64 psz, uint64 va, int read)
-{
-  return Tables_missing_in_size_(va, (uint64)t, psz);
-}
-
 // wyve/Locks.wyv, which has the places in these two structs written down
 _Static_assert(__builtin_offsetof(struct spinlock, name) == 8 && __builtin_offsetof(struct spinlock, cpu) == 16, "struct spinlock");
 _Static_assert(__builtin_offsetof(struct cpu, noff) == 120 && __builtin_offsetof(struct cpu, intena) == 124, "struct cpu");
@@ -203,11 +197,9 @@ _Static_assert(AT(state, 24) && AT(chan, 32) && AT(killed, 40) && AT(xstate, 44)
                    __builtin_offsetof(struct cpu, proc) == 0 && __builtin_offsetof(struct cpu, context) == 8,
                "struct proc");
 
-void Processes_kill_(uint64);
 _Bool Processes_isKilled_(uint64);
 void Processes_prepareToWaitFor_(uint64);
 void Processes_sleep(void);
-void Processes_yield(void);
 void Processes_wakeAllFor_(uint64);
 
 extern struct proc proc[NPROC];
@@ -248,21 +240,9 @@ sleep(void)
 }
 
 void
-yield(void)
-{
-  Processes_yield();
-}
-
-void
 wakeup(void *chan)
 {
   Processes_wakeAllFor_((uint64)chan);
-}
-
-void
-setkilled(struct proc *p)
-{
-  Processes_kill_((uint64)p);
 }
 
 int
@@ -278,16 +258,15 @@ _Static_assert(AT(parent, 56) && AT(kstack, 64) && AT(trapframe, 88) && AT(conte
 
 static struct {
   struct spinlock families, numbers;
-  uint64 next, first;
+  uint64 next, first, started;
 } family;
 _Static_assert(__builtin_offsetof(typeof(family), numbers) == 24 && __builtin_offsetof(typeof(family), next) == 48, "family");
 
 void Families_start(void);
 void Families_mapStacksIn_(uint64);
 void Families_makeFirst(void);
-void Families_endWith_(uint64);
 
-void forkret(void);
+void Traps_begin(void);
 
 uint64
 family_place(void)
@@ -304,7 +283,7 @@ family_name(void)
 uint64
 family_begin(void)
 {
-  return (uint64)forkret;
+  return (uint64)Traps_begin;
 }
 
 void
@@ -330,14 +309,6 @@ void
 userinit(void)
 {
   Families_makeFirst();
-}
-
-void
-kexit(int status)
-{
-  Families_endWith_((uint)status);
-  for (;;)
-    ;
 }
 
 // wyve/SleepLocks.wyv
@@ -414,8 +385,6 @@ static struct {
 _Static_assert(__builtin_offsetof(typeof(disklog), start) == 24 && __builtin_offsetof(typeof(disklog), count) == 64, "disklog");
 _Static_assert(LOGBLOCKS == 30 && MAXOPBLOCKS == 10, "LOG_ROOM and MOST_OF_A_CALL");
 
-void Logs_startAt_of_(uint64, uint64);
-
 uint64
 log_place(void)
 {
@@ -441,17 +410,9 @@ log_panic(uint64 reason)
   panic(why[reason]);
 }
 
-void
-initlog(int dev, struct superblock *sb)
-{
-  Logs_startAt_of_(sb->logstart, dev);
-}
-
 // wyve/Space.wyv
 static struct superblock sb;
 _Static_assert(sizeof(sb) == 32 && __builtin_offsetof(struct superblock, bmapstart) == 28 && FSMAGIC == 0x10203040, "struct superblock");
-
-void Space_readFrom_(uint64);
 
 uint64
 disk_words(void)
@@ -497,7 +458,6 @@ static struct {
 _Static_assert(__builtin_offsetof(typeof(itable), inode) == 24, "itable");
 
 void Inodes_start(void);
-void Inodes_reclaimOf_(uint64);
 // a `Buffer` is a bool and a number
 
 uint64
@@ -516,14 +476,6 @@ void
 iinit(void)
 {
   Inodes_start();
-}
-
-void
-fsinit(int dev)
-{
-  Space_readFrom_(dev);
-  initlog(dev, &sb);
-  Inodes_reclaimOf_(dev);
 }
 
 // wyve/Folders.wyv. A `Name` is a place and a length.
@@ -615,20 +567,14 @@ _Static_assert(SYS_fork == 1 && SYS_exit == 2 && SYS_wait == 3 && SYS_pipe == 4 
                    SYS_mkdir == 20 && SYS_close == 21 && SYS_sync == 22 && SBRK_EAGER == 1,
                "the numbers of the calls");
 
-void Calls_answer(void);
-
-void
-syscall(void)
-{
-  Calls_answer();
-}
-
 // wyve/Clock.wyv
 static struct {
   struct spinlock lock;
   uint64 ticks;
 } time;
 _Static_assert(__builtin_offsetof(typeof(time), ticks) == 24, "time");
+
+void Clock_start(void);
 
 uint64
 clock_place(void)
@@ -653,16 +599,87 @@ _Static_assert(__builtin_offsetof(struct trapframe, epc) == 24 && __builtin_offs
                    __builtin_offsetof(struct trapframe, a1) == 120 && __builtin_offsetof(struct trapframe, a7) == 168,
                "struct trapframe");
 
-long Programs_run_with_(uint64, uint64);
-
 void
 program_panic(void)
 {
   panic("loadseg: address should exist");
 }
 
-int
-kexec(char *path, char **argv)
+// wyve/Traps.wyv
+_Static_assert(__builtin_offsetof(struct trapframe, kernel_satp) == 0 && __builtin_offsetof(struct trapframe, kernel_sp) == 8 &&
+                   __builtin_offsetof(struct trapframe, kernel_trap) == 16 && __builtin_offsetof(struct trapframe, kernel_hartid) == 32 &&
+                   SSTATUS_SPP == 1 << 8 && SSTATUS_SPIE == 1 << 5,
+               "struct trapframe and sstatus");
+
+void Traps_start(void);
+
+uint64
+trap_claim(void)
 {
-  return Programs_run_with_((uint64)path, (uint64)argv);
+  return plic_claim();
+}
+
+void
+trap_complete(uint64 irq)
+{
+  plic_complete(irq);
+}
+
+void
+trap_device(uint64 irq)
+{
+  if (irq == UART0_IRQ)
+    uartintr();
+  else if (irq == VIRTIO0_IRQ)
+    virtio_disk_intr();
+  else
+    printk("unexpected interrupt irq=%d\n", (int)irq);
+}
+
+void
+trap_unexpected(uint64 cause, uint64 epc, uint64 value, uint64 of)
+{
+  struct proc *p = (struct proc *)of;
+
+  if (p) {
+    printk("usertrap(): unexpected scause 0x%lx pid=%d\n", cause, p->pid);
+    printk("            sepc=0x%lx stval=0x%lx\n", epc, value);
+  } else {
+    printk("scause=0x%lx sepc=0x%lx stval=0x%lx\n", cause, epc, value);
+  }
+}
+
+static char *first_list[] = {"/init", 0};
+
+uint64
+trap_first_path(void)
+{
+  return (uint64)first_list[0];
+}
+
+uint64
+trap_first_list(void)
+{
+  return (uint64)first_list;
+}
+
+void
+trap_panic(uint64 reason)
+{
+  static char *why[] = {
+      "usertrap: not from user mode", "kerneltrap: not from supervisor mode", "kerneltrap: interrupts enabled", "kerneltrap", "exec", "forkret",
+  };
+  panic(why[reason]);
+}
+
+void
+trapinit(void)
+{
+  Clock_start();
+}
+
+void
+trapinithart(void)
+{
+  Traps_start();
 }

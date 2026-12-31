@@ -19,13 +19,11 @@ void            consoleintr(int);
 void            consputc(int);
 
 // exec.c
-int             kexec(char*, char**);
 
 // file.c
 void            fileinit(void);
 
 // fs.c
-void            fsinit(int);
 void            iinit();
 
 // kalloc.c
@@ -33,7 +31,6 @@ void*           kalloc(void);
 void            kinit(void);
 
 // log.c
-void            initlog(int, struct superblock*);
 
 // pipe.c
 
@@ -44,10 +41,8 @@ void            printkinit(void);
 
 // proc.c
 int             cpuid(void);
-void            kexit(int);
 void            proc_mapstacks(pagetable_t);
 int             killed(struct proc*);
-void            setkilled(struct proc*);
 struct cpu*     mycpu(void);
 struct proc*    myproc();
 void            procinit(void);
@@ -56,7 +51,6 @@ void            sleep_prepare(void*);
 void            sleep(void);
 void            userinit(void);
 void            wakeup(void*);
-void            yield(void);
 int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
@@ -84,12 +78,10 @@ int             strncmp(const char*, const char*, uint);
 char*           strncpy(char*, const char*, int);
 
 // syscall.c
-void            syscall();
 
 // trap.c
 void            trapinit(void);
 void            trapinithart(void);
-void            prepare_return(void);
 
 // uart.c
 void            uartinit(void);
@@ -102,7 +94,6 @@ void            kvminit(void);
 void            kvminithart(void);
 int             copyout(pagetable_t, uint64, uint64, char *, uint64);
 int             copyin(pagetable_t, uint64, char *, uint64, uint64);
-uint64          vmfault(pagetable_t, uint64, uint64, int);
 
 // plic.c
 void            plicinit(void);

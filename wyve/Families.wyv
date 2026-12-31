@@ -37,6 +37,7 @@ const UInt64 FRAME_BYTES = 288;
 @offset(48)
 @property UInt64 nextNumber;
 @property UInt64 first;         // the process that gets the children of those that have ended
+@property UInt64 hasStarted;
 @end
 
 /// Another part of xv6's `struct proc`
@@ -61,6 +62,8 @@ const UInt64 ALL_RUN = 1 << 41;
 + (Table)tableWith:(Page)frame;
 + (void)giveTable:(Table)table size:(UInt64)size;
 + (void)makeFirst;
+/// `YES` once, for the first process in its first turn.
++ (BOOL)startsSystem:(Process)process;
 /// `NO` if there is not enough memory.
 + (BOOL)grow:(Int64)count;
 /// Another process that is as this one, by its number, or 0.
@@ -222,6 +225,14 @@ const UInt64 ALL_RUN = 1 << 41;
     words.first = place;
     [Folders setCurrent:[Inodes find:FIRST_FOLDER of:FIRST_DISK] of:process];
     [[process lock] hold:^{ return [Families letRun:place]; }];
+}
+
++ (BOOL)startsSystem:(Process)process
+{
+    FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
+    if (words.first != process.place || words.hasStarted != 0) { return NO; }
+    words.hasStarted = 1;
+    return YES;
 }
 
 + (BOOL)grow:(Int64)count

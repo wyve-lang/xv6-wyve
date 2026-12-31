@@ -77,7 +77,7 @@ uservec:
         # make tp hold the current hartid, from p->trapframe->kernel_hartid
         ld tp, 32(a0)
 
-        # load the address of usertrap(), from p->trapframe->kernel_trap
+        # load the address of Traps_ofProgram, from p->trapframe->kernel_trap
         ld t0, 16(a0)
 
         # fetch the kernel page table address, from p->trapframe->kernel_satp.
@@ -93,12 +93,12 @@ uservec:
         # flush now-stale user entries from the TLB.
         sfence.vma zero, zero
 
-        # call usertrap()
+        # call Traps_ofProgram
         jalr t0
 
 .globl userret
 userret:
-        # usertrap() returns here, with user satp in a0.
+        # that returns here, with user satp in a0.
         # return from kernel to user.
 
         # flush icache, in case this is the first time
@@ -148,5 +148,5 @@ userret:
         ld a0, 112(a0)
         
         # return to user mode and user pc.
-        # prepare_return() sets up sstatus and sepc.
+        # `prepare:` in wyve/Traps.wyv sets up sstatus and sepc.
         sret
