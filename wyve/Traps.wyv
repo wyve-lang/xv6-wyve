@@ -2,9 +2,11 @@
 // device or of the clock, or something that the program may not do. In place of xv6's `trap.c`, and of the start of a process in `proc.c`.
 #import "Calls.wyv"
 #import "Clock.wyv"
+#import "Console.wyv"
 #import "Families.wyv"
 #import "Folders.wyv"
 #import "Inodes.wyv"
+#import "Interrupts.wyv"
 #import "Locks.wyv"
 #import "Logs.wyv"
 #import "Pages.wyv"
@@ -52,15 +54,12 @@
 + (void)leaveTo:(UInt64)table;
 @end
 
-/// What is still in C: the devices, and what is printed.
+/// What is still in C: the disk, and what is printed.
 @interface TrapMemory : CLibrary
-/// Which device interrupts, or 0
-@symbol("trap_claim")
-+ (UInt64)claim;
-@symbol("trap_complete")
-+ (void)complete:(UInt64)device;
-@symbol("trap_device")
-+ (void)serve:(UInt64)device;
+@symbol("virtio_disk_intr")
++ (void)diskInterrupted;
+@symbol("trap_unknown")
++ (void)sayUnknown:(UInt64)device;
 @symbol("trap_unexpected")
 + (void)sayUnexpected:(UInt64)cause at:(UInt64)next value:(UInt64)value of:(UInt64)process;
 /// Where the path of the first program is, and the list of what it gets
@@ -139,11 +138,17 @@ const UInt64 THREE_LEVELS = 8 << 60;
     }
     if (cause != OF_A_DEVICE) { return NO; }
     // another processor may have been faster: then there is none
-    UInt64 device = [TrapMemory claim];
-    if (device != 0) {
-        [TrapMemory serve:device];
-        [TrapMemory complete:device];
+    UInt64 processor = [Registers processor];
+    UInt64 device = [Interrupts claimOn:processor];
+    if (device == 0) { return YES; }
+    if (device == OF_THE_CONSOLE) {
+        [Console interrupted];
+    } else if (device == OF_THE_DISK) {
+        [TrapMemory diskInterrupted];
+    } else {
+        [TrapMemory sayUnknown:device];
     }
+    [Interrupts complete:device on:processor];
     return YES;
 }
 

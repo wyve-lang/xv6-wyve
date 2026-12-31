@@ -1,5 +1,6 @@
 // Open files: what a process reads from and writes to by a small number, which is a file of the disk, a pipe or a device. In place of
 // xv6's `file.c`.
+#import "Console.wyv"
 #import "Folders.wyv"
 #import "Inodes.wyv"
 #import "Locks.wyv"
@@ -15,11 +16,6 @@
 + (UInt64)table;
 @symbol("file_name")
 + (UInt64)name;
-/// The devices are in C. These are -1 if there is none with that number.
-@symbol("device_read")
-+ (Int64)readDevice:(UInt64)device to:(UInt64)address count:(Int64)count;
-@symbol("device_write")
-+ (Int64)writeDevice:(UInt64)device from:(UInt64)address count:(Int64)count;
 @symbol("file_panic")
 + (void)stopFor:(UInt64)reason;
 @end
@@ -27,6 +23,9 @@
 const UInt64 SHARES_A_CLOSED_FILE = 0;
 const UInt64 CLOSES_A_CLOSED_FILE = 1;
 const UInt64 USES_A_CLOSED_FILE = 2;
+
+/// The only device that programs can read and write
+const UInt64 THE_CONSOLE = 1;
 
 const UInt64 MOST_FILES = 100;
 const UInt64 FILE_BYTES = 40;
@@ -165,7 +164,7 @@ const UInt64 OPEN_FILES = 208;
     if (words.mayRead == 0 || count < 0) { return -1; }
     UInt32 kind = words.kind;
     if (kind == IS_PIPE) { return [Pipes read:(Pipe){.place = words.what} to:(Address){.value = address} count:count]; }
-    if (kind == IS_DEVICE) { return [FileMemory readDevice:words.device to:address count:count]; }
+    if (kind == IS_DEVICE) { return words.device == THE_CONSOLE ? [Console read:(Address){.value = address} count:count] : -1; }
     if (kind != IS_ON_DISK) { [FileMemory stopFor:USES_A_CLOSED_FILE]; }
     Inode inode = {.place = words.what};
     Buffer buffer = {.isOfProcess = YES, .place = address};
@@ -183,7 +182,7 @@ const UInt64 OPEN_FILES = 208;
     if (words.mayWrite == 0 || count < 0) { return -1; }
     UInt32 kind = words.kind;
     if (kind == IS_PIPE) { return [Pipes write:(Pipe){.place = words.what} from:(Address){.value = address} count:count]; }
-    if (kind == IS_DEVICE) { return [FileMemory writeDevice:words.device from:address count:count]; }
+    if (kind == IS_DEVICE) { return words.device == THE_CONSOLE ? [Console write:(Address){.value = address} count:count] : -1; }
     if (kind != IS_ON_DISK) { [FileMemory stopFor:USES_A_CLOSED_FILE]; }
     Inode inode = {.place = words.what};
     UInt64 all = (UInt64)count;

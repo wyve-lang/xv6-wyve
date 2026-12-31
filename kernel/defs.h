@@ -15,7 +15,6 @@ void            binit(void);
 
 // console.c
 void            consoleinit(void);
-void            consoleintr(int);
 void            consputc(int);
 
 // exec.c
@@ -51,8 +50,6 @@ void            sleep_prepare(void*);
 void            sleep(void);
 void            userinit(void);
 void            wakeup(void*);
-int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
-int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
 
 // swtch.S
@@ -83,12 +80,6 @@ char*           strncpy(char*, const char*, int);
 void            trapinit(void);
 void            trapinithart(void);
 
-// uart.c
-void            uartinit(void);
-void            uartintr(void);
-void            uartwrite(char [], int);
-void            uartputc_sync(int);
-
 // vm.c
 void            kvminit(void);
 void            kvminithart(void);
@@ -98,8 +89,6 @@ int             copyin(pagetable_t, uint64, char *, uint64, uint64);
 // plic.c
 void            plicinit(void);
 void            plicinithart(void);
-int             plic_claim(void);
-void            plic_complete(int);
 
 // virtio_disk.c
 void            virtio_disk_init(void);

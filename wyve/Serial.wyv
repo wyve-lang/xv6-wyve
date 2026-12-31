@@ -1,0 +1,148 @@
+// The serial port, a 16550A: letters go out and come in one at a time. In place of xv6's `uart.c`.
+#import "Locks.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+
+@interface SerialMemory : CLibrary
+@symbol("serial_place")
++ (UInt64)place;
+@symbol("serial_name")
++ (UInt64)name;
+/// Is the kernel saying why it stops? Not 0 then: no lock can be trusted any more.
+@symbol("serial_stopping")
++ (UInt64)isStopping;
+/// Has it said so? Nobody writes anything after that.
+@symbol("serial_stopped")
++ (UInt64)hasStopped;
+@end
+
+const UInt64 PORT = 0x10000000;
+
+@interface PortBytes : Device
+@property Byte letter;          // writing it sends one, and reading it takes one that came
+@property Byte interrupts;
+@property Byte queue;           // reading it says that the interrupt was seen
+@property Byte line;
+@offset(5)
+@property Byte state;
+@end
+
+/// For `interrupts`
+const Byte WHEN_ONE_CAME = 1;
+const Byte WHEN_ONE_CAN_GO = 2;
+/// For `queue`
+const Byte USE_QUEUES = 1;
+const Byte EMPTY_QUEUES = 6;
+/// For `line`
+const Byte EIGHT_BITS = 3;
+const Byte SET_SPEED = 128;     // the first two bytes are the speed while this is set
+/// Of `state`
+const UInt64 ONE_CAME = 1;
+const UInt64 ONE_CAN_GO = 32;
+
+/// Its lock, and then this
+@interface SerialWords : Device
+@offset(24)
+@property UInt32 isBusy;        // one is on its way, and an interrupt comes when the next one can go
+@end
+
+/// What there is instead of a letter
+const UInt64 NO_LETTER = 256;
+
+@interface Serial
++ (void)start;
+/// Sends all of them. It sleeps while the port is busy, so it is only for processes.
++ (void)send:(Bytes)bytes count:(UInt64)count;
+/// Sends one and does not sleep: for what the kernel prints, and for interrupts.
++ (void)sendNow:(UInt64)letter;
+/// After an interrupt: who waits to send goes on.
++ (void)interrupted;
+/// The next letter that came, or `NO_LETTER`
++ (UInt64)take;
+@end
+
+@implementation Serial
+
++ (Lock)lock { return (Lock){.place = [SerialMemory place]}; }
+
++ (void)start
+{
+    PortBytes *port = [PortBytes at:PORT];
+    port.interrupts = 0;
+    port.line = SET_SPEED;
+    // 3 is for 38,400 bits in a second
+    port.letter = 3;
+    port.interrupts = 0;
+    port.line = EIGHT_BITS;
+    port.queue = USE_QUEUES | EMPTY_QUEUES;
+    port.interrupts = WHEN_ONE_CAME | WHEN_ONE_CAN_GO;
+    [Locks start:[Serial lock] named:[SerialMemory name]];
+}
+
+/// Sends from the letter `done` on, until the port is busy. Only for who has the lock, as the next one.
++ (UInt64)put:(Bytes)bytes done:(UInt64)done count:(UInt64)count
+{
+    SerialWords *words = [SerialWords at:[SerialMemory place]];
+    PortBytes *port = [PortBytes at:PORT];
+    UInt64 i = done;
+    while (i < count) {
+        if (words.isBusy != 0) {
+            [Processes prepareToWaitFor:[SerialMemory place]];
+            return i;
+        }
+        port.letter = (Byte)[bytes byteAt:i];
+        words.isBusy = 1;
+        i += 1;
+    }
+    return i;
+}
+
++ (UInt64)look
+{
+    PortBytes *port = [PortBytes at:PORT];
+    if ((port.state & ONE_CAN_GO) != 0) {
+        SerialWords *words = [SerialWords at:[SerialMemory place]];
+        words.isBusy = 0;
+        [Processes wakeAllFor:[SerialMemory place]];
+    }
+    return 0;
+}
+
++ (void)send:(Bytes)bytes count:(UInt64)count
+{
+    Lock lock = [Serial lock];
+    UInt64 done = [lock hold:^{ return [Serial put:bytes done:0 count:count]; }];
+    while (done < count) {
+        [Processes sleep];
+        UInt64 before = done;
+        done = [lock hold:^{ return [Serial put:bytes done:before count:count]; }];
+    }
+}
+
++ (void)sendNow:(UInt64)letter
+{
+    // asked once, so that what is held is also released if another processor stops the kernel meanwhile
+    BOOL holds = [SerialMemory isStopping] == 0;
+    if (holds) { [Locks holdInterrupts]; }
+    while ([SerialMemory hasStopped] != 0) { }
+    PortBytes *port = [PortBytes at:PORT];
+    while ((port.state & ONE_CAN_GO) == 0) { }
+    port.letter = (Byte)letter;
+    if (holds) { [Locks releaseInterrupts]; }
+}
+
++ (void)interrupted
+{
+    PortBytes *port = [PortBytes at:PORT];
+    Byte seen = port.queue;
+    Lock lock = [Serial lock];
+    [lock hold:^{ return [Serial look]; }];
+}
+
++ (UInt64)take
+{
+    PortBytes *port = [PortBytes at:PORT];
+    return (port.state & ONE_CAME) != 0 ? port.letter : NO_LETTER;
+}
+
+@end
