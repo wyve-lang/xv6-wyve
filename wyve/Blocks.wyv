@@ -1,5 +1,6 @@
 // Blocks of the disk that are in memory: the last ones that were used stay there, and one process at a time has a block. In place of xv6's `bio.c`.
 #import "Locks.wyv"
+#import "Pages.wyv"
 #import "SleepLocks.wyv"
 
 /// What xv6 has in C: the memory for the blocks, and the disk.
@@ -23,6 +24,9 @@
 + (void)stopFor:(UInt64)reason;
 @end
 
+/// How many bytes a block has
+const UInt64 BLOCK = 1024;
+
 const UInt64 NONE_IS_FREE = 0;
 const UInt64 WRITTEN_BY_ANOTHER = 1;
 const UInt64 GIVEN_BY_ANOTHER = 2;
@@ -45,6 +49,9 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 @property (readonly) UInt64 place;
 /// The lock of who works with the block
 - (SleepLock)lock;
+- (Bytes)bytes;
+/// Which block of the disk it is
+- (UInt64)number;
 @end
 
 @interface Blocks
@@ -62,6 +69,14 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 @implementation Block
 
 - (SleepLock)lock { return (SleepLock){.place = self.place + 16}; }
+
+- (Bytes)bytes { return (Bytes){.place = self.place + 88}; }
+
+- (UInt64)number
+{
+    BlockWords *words = [BlockWords at:self.place];
+    return words.number;
+}
 
 @end
 

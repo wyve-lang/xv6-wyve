@@ -1,6 +1,7 @@
 // The part of the kernel that is written in Wyve.
 #import "Blocks.wyv"
 #import "Locks.wyv"
+#import "Logs.wyv"
 #import "Pages.wyv"
 #import "Pipes.wyv"
 #import "SleepLocks.wyv"

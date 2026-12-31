@@ -19,7 +19,6 @@ OBJS = \
   $K/syscall.o \
   $K/sysproc.o \
   $K/fs.o \
-  $K/log.o \
   $K/file.o \
   $K/exec.o \
   $K/sysfile.o \
