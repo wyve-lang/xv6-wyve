@@ -18,7 +18,6 @@ OBJS = \
   $K/trap.o \
   $K/syscall.o \
   $K/sysproc.o \
-  $K/fs.o \
   $K/file.o \
   $K/exec.o \
   $K/sysfile.o \

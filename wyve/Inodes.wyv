@@ -85,6 +85,8 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
 
 /// The others are only for who has it.
 + (void)writeRecord:(Inode)inode;
+/// The block of the disk with the `index`th 1024 bytes, or 0 if there is none. `making`: then it gets one, if one is free.
++ (UInt64)blockAt:(UInt64)index of:(Inode)inode making:(BOOL)making;
 /// Frees all its blocks.
 + (void)empty:(Inode)inode;
 /// How many bytes were read, or -1.
@@ -361,7 +363,6 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
     }];
 }
 
-/// The block of the disk with the `index`th 1024 bytes, or 0 if there is none. `making`: then it gets one, if one is free.
 + (UInt64)blockAt:(UInt64)index of:(Inode)inode making:(BOOL)making
 {
     if (index >= MOST_BLOCKS) { [DiskMemory stopFor:BEHIND_THE_LAST_BLOCK]; }

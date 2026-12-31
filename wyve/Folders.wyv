@@ -1,0 +1,226 @@
+// Folders and paths: which inode has which name. In place of the rest of xv6's `fs.c`.
+//
+// A folder is a file with entries of 16 bytes: the number of an inode, or 0 for an entry that is free, and up to 14 bytes of its name.
+#import "Blocks.wyv"
+#import "Inodes.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+
+const UInt64 ENTRY = 16;
+const UInt64 MOST_OF_A_NAME = 14;
+const UInt64 SLASH = 47;
+
+/// What a record says of its kind: xv6's `T_DIR`
+const UInt64 FOLDER = 1;
+
+const UInt64 FIRST_DISK = 1;
+const UInt64 FIRST_FOLDER = 1;
+
+/// One name in a path of the kernel's, or in any other text: where it is, and how many bytes it has, of which only the first 14 count.
+@interface Name : Struct
+@property (readonly) UInt64 place;
+@property (readonly) UInt64 length;
+/// The first one from there on. It has no bytes if there is none.
++ (Name)firstIn:(UInt64)path;
+- (UInt64)end;
+/// Is there none after it?
+- (BOOL)isLast;
+/// The `index`th byte, or 0 behind its end
+- (UInt64)byteAt:(UInt64)index;
+/// As they are in an entry: 14 bytes, with zeros behind the end
+- (BOOL)isAt:(Bytes)bytes;
+- (void)writeTo:(Bytes)bytes;
+@end
+
+/// Another part of xv6's `struct proc`, only for the process itself
+@interface FolderWords : Device
+@offset(336)
+@property UInt64 folder;
+@end
+
+@interface FolderMemory : CLibrary
+@symbol("folder_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 LOOKS_IN_A_FILE = 0;
+const UInt64 FOLDER_WITH_A_HOLE = 1;
+
+@interface Folders
+/// Where the entry is, times 65536, and the number of its inode, or 0 if there is none. Only for who has the folder, as the next.
++ (UInt64)find:(Name)name in:(Inode)folder;
+/// `NO` if the name is there already, or the disk is full.
++ (BOOL)add:(UInt64)number as:(Name)name to:(Inode)folder;
+/// What a path leads to, or one that is not there. These two are only within a call of the log.
++ (Inode)at:(UInt64)path;
+/// The folder that has the last name of the path, whether that is there or not
++ (Inode)parentOf:(UInt64)path;
++ (Name)lastNameOf:(UInt64)path;
+@end
+
+@implementation Name
+
++ (Name)firstIn:(UInt64)path
+{
+    Bytes text = {.place = path};
+    UInt64 start = 0;
+    while ([text byteAt:start] == SLASH) { start += 1; }
+    UInt64 end = start;
+    while ([text byteAt:end] != SLASH && [text byteAt:end] != 0) { end += 1; }
+    return (Name){.place = path + start, .length = end - start};
+}
+
+- (UInt64)end { return self.place + self.length; }
+
+- (BOOL)isLast
+{
+    Name next = [Name firstIn:[self end]];
+    return next.length == 0;
+}
+
+- (UInt64)byteAt:(UInt64)index
+{
+    Bytes text = {.place = self.place};
+    return index < self.length ? [text byteAt:index] : 0;
+}
+
+- (BOOL)isAt:(Bytes)bytes
+{
+    for (UInt64 i = 0; i < MOST_OF_A_NAME; i++) {
+        UInt64 mine = [self byteAt:i];
+        if (mine != [bytes byteAt:i]) { return NO; }
+        if (mine == 0) { return YES; }
+    }
+    return YES;
+}
+
+- (void)writeTo:(Bytes)bytes
+{
+    for (UInt64 i = 0; i < MOST_OF_A_NAME; i++) { [bytes setByte:[self byteAt:i] at:i]; }
+}
+
+@end
+
+@implementation Folders
+
+/// Looks through the entries: for the one with that name, or for the first that is free. The answer is as for `find:in:`, but with a 1 more, so
+/// that 0 is none at all.
++ (UInt64)search:(Name)name in:(Inode)folder orFree:(BOOL)orFree
+{
+    Record record = [folder record];
+    if ([record kind] != FOLDER) { [FolderMemory stopFor:LOOKS_IN_A_FILE]; }
+    UInt64 size = [record size];
+    UInt64 disk = [folder disk];
+    for (UInt64 start = 0; start < size; start += BLOCK) {
+        UInt64 number = [Inodes blockAt:start / BLOCK of:folder making:NO];
+        if (number == 0) { [FolderMemory stopFor:FOLDER_WITH_A_HOLE]; }
+        UInt64 count = (size - start < BLOCK ? size - start : BLOCK) / ENTRY;
+        UInt64 found = [Blocks with:number of:disk do:^(Block block) {
+            for (UInt64 i = 0; i < count; i++) {
+                Bytes entry = [[block bytes] after:i * ENTRY];
+                UInt64 inode = [entry halfAt:0];
+                BOOL isIt = orFree ? inode == 0 : inode != 0 && [name isAt:[entry after:2]];
+                if (isIt) { return ((start + i * ENTRY) << 16 | inode) + 1; }
+            }
+            return 0;
+        }];
+        if (found != 0) { return found; }
+    }
+    return 0;
+}
+
++ (UInt64)find:(Name)name in:(Inode)folder
+{
+    UInt64 found = [Folders search:name in:folder orFree:NO];
+    return found == 0 ? 0 : found - 1;
+}
+
++ (BOOL)add:(UInt64)number as:(Name)name to:(Inode)folder
+{
+    if ([Folders find:name in:folder] != 0) { return NO; }
+    Record record = [folder record];
+    UInt64 free = [Folders search:name in:folder orFree:YES];
+    UInt64 offset = free == 0 ? [record size] : (free - 1) >> 16;
+    if (offset + ENTRY > MOST_BLOCKS * BLOCK) { return NO; }
+    UInt64 there = [Inodes blockAt:offset / BLOCK of:folder making:YES];
+    if (there != 0) {
+        [Blocks with:there of:[folder disk] do:^(Block block) {
+            Bytes entry = [[block bytes] after:offset % BLOCK];
+            [entry setHalf:number at:0];
+            [name writeTo:[entry after:2]];
+            [Logs write:block];
+            return 0;
+        }];
+        if (offset + ENTRY > [record size]) { [record setSize:offset + ENTRY]; }
+    }
+    [Inodes writeRecord:folder];            // also if it got only the block for more numbers
+    return there != 0;
+}
+
++ (void)giveAndLeave:(Inode)inode
+{
+    [Inodes give:inode];
+    [Inodes leave:inode];
+}
+
++ (Inode)follow:(UInt64)path toParent:(BOOL)toParent
+{
+    Inode none = {.place = 0};
+    Inode inode = none;
+    Bytes text = {.place = path};
+    if ([text byteAt:0] == SLASH) {
+        inode = [Inodes find:FIRST_FOLDER of:FIRST_DISK];
+    } else {
+        FolderWords *mine = [FolderWords at:[Process running].place];
+        inode = [Inodes share:(Inode){.place = mine.folder}];
+    }
+    Name name = [Name firstIn:path];
+    while (name.length > 0) {
+        [Inodes take:inode];
+        Record record = [inode record];
+        if ([record kind] != FOLDER || [record links] == 0) {
+            [Folders giveAndLeave:inode];
+            return none;
+        }
+        if (toParent && [name isLast]) {
+            [Inodes give:inode];
+            return inode;
+        }
+        UInt64 found = [Folders find:name in:inode];
+        if (found == 0) {
+            [Folders giveAndLeave:inode];
+            return none;
+        }
+        // before the folder is given back, or it could be removed from it, and be another file by then
+        Inode next = [Inodes find:found & 65535 of:[inode disk]];
+        [Folders giveAndLeave:inode];
+        inode = next;
+        name = [Name firstIn:[name end]];
+    }
+    if (toParent) {
+        [Inodes leave:inode];
+        return none;
+    }
+    return inode;
+}
+
++ (Inode)at:(UInt64)path { return [Folders follow:path toParent:NO]; }
+
++ (Inode)parentOf:(UInt64)path { return [Folders follow:path toParent:YES]; }
+
++ (Name)lastNameOf:(UInt64)path
+{
+    Name name = [Name firstIn:path];
+    while (name.length > 0 && ![name isLast]) { name = [Name firstIn:[name end]]; }
+    return name;
+}
+
+/// For C, which has 14 bytes for it.
++ (void)copyLastNameOf:(UInt64)path to:(Bytes)bytes
+{
+    Name name = [Folders lastNameOf:path];
+    [name writeTo:bytes];
+}
+
+@end
