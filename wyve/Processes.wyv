@@ -1,0 +1,22 @@
+// What the rest asks of the process that is running. It is still in C: xv6's `proc.c`.
+#import "Tables.wyv"
+
+@interface Process : CLibrary
+@symbol("process_table")
++ (UInt64)tablePlace;
+@symbol("process_size")
++ (UInt64)size;
+@symbol("process_number")
++ (UInt64)number;
+/// Has somebody asked it to end?
+@symbol("process_is_killed")
++ (BOOL)isKilled;
+/// It is about to wait for `what`, which is any number that who wakes it says, too. With this said, nobody who wakes it is missed.
+@symbol("process_prepare")
++ (void)prepareToWaitFor:(UInt64)what;
+/// Others go on until somebody has woken it. No lock may be held.
+@symbol("process_sleep")
++ (void)sleep;
+@symbol("process_wake")
++ (void)wakeAllFor:(UInt64)what;
+@end

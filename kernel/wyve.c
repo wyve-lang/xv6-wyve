@@ -5,6 +5,9 @@
 #include "spinlock.h"
 #include "riscv.h"
 #include "proc.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
 #include "defs.h"
 
 // wyve/Pages.wyv
@@ -283,4 +286,124 @@ void
 pop_off(void)
 {
   Locks_releaseInterrupts();
+}
+
+// wyve/Processes.wyv
+uint64
+process_table(void)
+{
+  return (uint64)myproc()->pagetable;
+}
+
+uint64
+process_size(void)
+{
+  return myproc()->sz;
+}
+
+uint64
+process_number(void)
+{
+  return myproc()->pid;
+}
+
+_Bool
+process_is_killed(void)
+{
+  return killed(myproc()) != 0;
+}
+
+void
+process_prepare(uint64 what)
+{
+  sleep_prepare((void *)what);
+}
+
+void
+process_sleep(void)
+{
+  sleep();
+}
+
+void
+process_wake(uint64 what)
+{
+  wakeup((void *)what);
+}
+
+// wyve/SleepLocks.wyv
+_Static_assert(__builtin_offsetof(struct sleeplock, lk) == 8 && __builtin_offsetof(struct sleeplock, name) == 32 &&
+                   __builtin_offsetof(struct sleeplock, pid) == 40, "struct sleeplock");
+
+void SleepLocks_start_named_(uint64, uint64);
+void SleepLocks_take_(uint64);
+void SleepLocks_give_(uint64);
+_Bool SleepLocks_has_(uint64);
+
+void
+initsleeplock(struct sleeplock *lk, char *name)
+{
+  SleepLocks_start_named_((uint64)lk, (uint64)name);
+}
+
+void
+acquiresleep(struct sleeplock *lk)
+{
+  SleepLocks_take_((uint64)lk);
+}
+
+void
+releasesleep(struct sleeplock *lk)
+{
+  SleepLocks_give_((uint64)lk);
+}
+
+int
+holdingsleep(struct sleeplock *lk)
+{
+  return SleepLocks_has_((uint64)lk);
+}
+
+// wyve/Pipes.wyv. A pipe has two files, which are still in C.
+uint64 Pipes_startNamed_(uint64);
+void Pipes_close_writing_(uint64, _Bool);
+long Pipes_write_from_count_(uint64, uint64, long);
+long Pipes_read_to_count_(uint64, uint64, long);
+
+int
+pipealloc(struct file **f0, struct file **f1)
+{
+  uint64 pipe;
+
+  *f1 = 0;
+  if ((*f0 = filealloc()) == 0 || (*f1 = filealloc()) == 0 || (pipe = Pipes_startNamed_((uint64)"pipe")) == 0) {
+    if (*f0)
+      fileclose(*f0);
+    if (*f1)
+      fileclose(*f1);
+    return -1;
+  }
+  (*f0)->type = (*f1)->type = FD_PIPE;
+  (*f0)->readable = (*f1)->writable = 1;
+  (*f0)->writable = (*f1)->readable = 0;
+  (*f0)->pipe = (*f1)->pipe = (struct pipe *)pipe;
+  return 0;
+}
+
+void
+pipeclose(struct pipe *pi, int writable)
+{
+  Pipes_close_writing_((uint64)pi, writable != 0);
+}
+
+int
+pipewrite(struct pipe *pi, uint64 addr, int n)
+{
+  return Pipes_write_from_count_((uint64)pi, addr, n);
+}
+
+int
+piperead(struct pipe *pi, uint64 addr, int n)
+{
+  return Pipes_read_to_count_((uint64)pi, addr, n);
 }
