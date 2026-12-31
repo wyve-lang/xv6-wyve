@@ -9,7 +9,7 @@ OBJS = \
   $K/uart.o \
   $K/wyve.o \
   $K/wyve-ir.o \
-  $K/spinlock.o \
+  $K/lock.o \
   $K/string.o \
   $K/main.o \
   $K/proc.o \
@@ -96,7 +96,7 @@ WYVEC = wyvec
 CLANG = clang
 
 $K/wyve.ll: $(wildcard wyve/*.wyv)
-	$(WYVEC) build wyve/kernel.wyv --bare -o $@
+	$(WYVEC) build wyve/kernel.wyv --bare --target riscv64gc-unknown-none-elf -o $@
 
 $K/wyve-ir.o: $K/wyve.ll
 	$(CLANG) --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d -mcmodel=medany -O2 -ffreestanding -fno-omit-frame-pointer -Wno-override-module -c $< -o $@

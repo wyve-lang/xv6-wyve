@@ -4,6 +4,7 @@
 #include "param.h"
 #include "spinlock.h"
 #include "riscv.h"
+#include "proc.h"
 #include "defs.h"
 
 // wyve/Pages.wyv
@@ -15,16 +16,10 @@ extern char end[]; // first address after kernel, from kernel.ld
 
 static struct spinlock pages;
 
-void
-kmem_acquire(void)
+uint64
+kernel_pages_lock(void)
 {
-  acquire(&pages);
-}
-
-void
-kmem_release(void)
-{
-  release(&pages);
+  return (uint64)&pages;
 }
 
 uint64
@@ -228,4 +223,64 @@ int
 ismapped(pagetable_t t, uint64 va)
 {
   return Tables_has_address_((uint64)t, va);
+}
+
+// wyve/Locks.wyv, which has the places in these two structs written down
+_Static_assert(__builtin_offsetof(struct spinlock, name) == 8 && __builtin_offsetof(struct spinlock, cpu) == 16, "struct spinlock");
+_Static_assert(__builtin_offsetof(struct cpu, noff) == 120 && __builtin_offsetof(struct cpu, intena) == 124, "struct cpu");
+
+void Locks_start_named_(uint64, uint64);
+void Locks_take_(uint64);
+void Locks_give_(uint64);
+_Bool Locks_has_(uint64);
+void Locks_holdInterrupts(void);
+void Locks_releaseInterrupts(void);
+
+uint64
+this_processor(void)
+{
+  return (uint64)mycpu();
+}
+
+void
+locks_panic(uint64 reason)
+{
+  static char *why[] = {"acquire", "release", "pop_off - interruptible", "pop_off"};
+  panic(why[reason]);
+}
+
+void
+initlock(struct spinlock *lk, char *name)
+{
+  Locks_start_named_((uint64)lk, (uint64)name);
+}
+
+void
+acquire(struct spinlock *lk)
+{
+  Locks_take_((uint64)lk);
+}
+
+void
+release(struct spinlock *lk)
+{
+  Locks_give_((uint64)lk);
+}
+
+int
+holding(struct spinlock *lk)
+{
+  return Locks_has_((uint64)lk);
+}
+
+void
+push_off(void)
+{
+  Locks_holdInterrupts();
+}
+
+void
+pop_off(void)
+{
+  Locks_releaseInterrupts();
 }

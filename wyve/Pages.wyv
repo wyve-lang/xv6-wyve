@@ -1,11 +1,11 @@
 // Pages of memory, for the memory of processes, the stacks of the kernel, page tables and pipes. In place of xv6's `kalloc.c`.
+#import "Locks.wyv"
 
 /// What stays in C for now, and what the linker knows.
 @interface Kernel : CLibrary
-@symbol("kmem_acquire")
-+ (void)lock;
-@symbol("kmem_release")
-+ (void)unlock;
+/// The lock of the pages
+@symbol("kernel_pages_lock")
++ (UInt64)pagesLock;
 @symbol("kernel_end")
 + (UInt64)end;
 @symbol("kmem_bad")
@@ -61,22 +61,22 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
     [Pages fill:page with:1];
     FreePage *free = [FreePage at:page];
     Free *all = [Free shared];
-    [Kernel lock];
+    [Locks take:[Kernel pagesLock]];
     free.next = all.first;
     all.first = page;
-    [Kernel unlock];
+    [Locks give:[Kernel pagesLock]];
 }
 
 + (UInt64)take
 {
     Free *all = [Free shared];
-    [Kernel lock];
+    [Locks take:[Kernel pagesLock]];
     UInt64 page = all.first;
     if (page != 0) {
         FreePage *free = [FreePage at:page];
         all.first = free.next;
     }
-    [Kernel unlock];
+    [Locks give:[Kernel pagesLock]];
     if (page != 0) { [Pages fill:page with:5]; }
     return page;
 }

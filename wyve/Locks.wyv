@@ -1,0 +1,110 @@
+// Locks between processors: who does not get one tries again until it does. In place of xv6's `spinlock.c`.
+
+/// What is one instruction, in kernel/lock.S, and which processor this is.
+@interface Processors : CLibrary
+/// Writes 1 to the number at `address`, and gives back what was there. Nobody comes in between, and nothing that follows is done before.
+@symbol("lock_swap")
++ (UInt64)swapAt:(UInt64)address;
+/// Writes 0 there, after everything that came before.
+@symbol("lock_clear")
++ (void)clearAt:(UInt64)address;
+/// Interrupts wait from here on. Did they before?
+@symbol("interrupts_wait")
++ (UInt64)letInterruptsWait;
+@symbol("interrupts_come")
++ (void)letInterruptsCome;
+@symbol("interrupts_are_on")
++ (UInt64)interruptsAreOn;
+/// Where xv6 has its `struct cpu` of this processor: only with interrupts that wait, or it may be another one a moment later
+@symbol("this_processor")
++ (UInt64)this;
+@symbol("locks_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 TAKEN_TWICE = 0;
+const UInt64 NOT_TAKEN = 1;
+const UInt64 INTERRUPTS_ARE_ON = 2;
+const UInt64 NOBODY_WAITS = 3;
+
+/// xv6's `struct spinlock`
+@interface Lock : Device
+@property UInt32 isTaken;
+@offset(8)
+@property UInt64 name;
+@property UInt64 processor;
+@end
+
+/// The end of xv6's `struct cpu`
+@interface Waiting : Device
+@offset(120)
+@property UInt32 depth;         // how many times interrupts were told to wait
+@property UInt32 before;        // did they come before the first time?
+@end
+
+@interface Locks
++ (void)start:(UInt64)lock named:(UInt64)name;
++ (void)take:(UInt64)lock;
++ (void)give:(UInt64)lock;
+/// Has this processor taken it? Interrupts have to wait.
++ (BOOL)has:(UInt64)lock;
+/// These two belong together, and may be inside of each other.
++ (void)holdInterrupts;
++ (void)releaseInterrupts;
+@end
+
+@implementation Locks
+
++ (void)start:(UInt64)lock named:(UInt64)name
+{
+    Lock *l = [Lock at:lock];
+    l.name = name;
+    l.isTaken = 0;
+    l.processor = 0;
+}
+
++ (void)take:(UInt64)lock
+{
+    // an interrupt on this processor that wants the same lock would wait for ever
+    [Locks holdInterrupts];
+    if ([Locks has:lock]) { [Processors stopFor:TAKEN_TWICE]; }
+    while ([Processors swapAt:lock] != 0) { }
+    Lock *l = [Lock at:lock];
+    l.processor = [Processors this];
+}
+
++ (void)give:(UInt64)lock
+{
+    if (![Locks has:lock]) { [Processors stopFor:NOT_TAKEN]; }
+    Lock *l = [Lock at:lock];
+    l.processor = 0;
+    [Processors clearAt:lock];
+    [Locks releaseInterrupts];
+}
+
++ (BOOL)has:(UInt64)lock
+{
+    Lock *l = [Lock at:lock];
+    return l.isTaken != 0 && l.processor == [Processors this];
+}
+
++ (void)holdInterrupts
+{
+    UInt64 before = [Processors letInterruptsWait];
+    Waiting *w = [Waiting at:[Processors this]];
+    UInt32 depth = w.depth;
+    if (depth == 0) { w.before = before != 0 ? 1 : 0; }
+    w.depth = depth + 1;
+}
+
++ (void)releaseInterrupts
+{
+    if ([Processors interruptsAreOn] != 0) { [Processors stopFor:INTERRUPTS_ARE_ON]; }
+    Waiting *w = [Waiting at:[Processors this]];
+    UInt32 depth = w.depth;
+    if (depth < 1) { [Processors stopFor:NOBODY_WAITS]; }
+    w.depth = depth - 1;
+    if (depth == 1 && w.before != 0) { [Processors letInterruptsCome]; }
+}
+
+@end
