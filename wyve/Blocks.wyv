@@ -58,6 +58,8 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 + (void)start;
 /// The block with that number, with its bytes. Nobody else has it until it is given back.
 + (Block)take:(UInt64)number of:(UInt64)disk;
+/// The same around some work: it is given back at the end, whichever way the work ends.
++ (UInt64)with:(UInt64)number of:(UInt64)disk do:(UInt64 (^)(Block block))work;
 /// Writes it to the disk. Only for who has it, as the next.
 + (void)write:(Block)block;
 + (void)give:(Block)block;
@@ -187,6 +189,14 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
         words.isRead = 1;
     }
     return block;
+}
+
++ (UInt64)with:(UInt64)number of:(UInt64)disk do:(UInt64 (^)(Block block))work
+{
+    Block block = [Blocks take:number of:disk];
+    UInt64 result = work(block);
+    [Blocks give:block];
+    return result;
 }
 
 + (void)write:(Block)block

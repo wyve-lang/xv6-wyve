@@ -23,6 +23,23 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
 @property (readonly) UInt64 place;
 - (Bytes)after:(UInt64)count;
 - (void)copy:(UInt64)count from:(Bytes)from;
+/// They are all 0 then.
+- (void)clear:(UInt64)count;
+/// Numbers of 8, 16 and 32 bits, the last of which has to be at a place that 4 divides
+- (UInt64)byteAt:(UInt64)offset;
+- (void)setByte:(UInt64)value at:(UInt64)offset;
+- (UInt64)halfAt:(UInt64)offset;
+- (void)setHalf:(UInt64)value at:(UInt64)offset;
+- (UInt64)numberAt:(UInt64)offset;
+- (void)setNumber:(UInt64)value at:(UInt64)offset;
+@end
+
+@interface ByteWord : Device
+@property Byte value;
+@end
+
+@interface NumberWord : Device
+@property UInt32 value;
 @end
 
 /// A page of memory, by where it is. No other number is one.
@@ -61,6 +78,43 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
 - (Bytes)after:(UInt64)count { return (Bytes){.place = self.place + count}; }
 
 - (void)copy:(UInt64)count from:(Bytes)from { [Kernel to:self.place from:from.place count:count]; }
+
+- (void)clear:(UInt64)count
+{
+    for (UInt64 i = 0; i < count; i++) { [self setByte:0 at:i]; }
+}
+
+- (UInt64)byteAt:(UInt64)offset
+{
+    ByteWord *word = [ByteWord at:self.place + offset];
+    return word.value;
+}
+
+- (void)setByte:(UInt64)value at:(UInt64)offset
+{
+    ByteWord *word = [ByteWord at:self.place + offset];
+    word.value = (Byte)value;
+}
+
+- (UInt64)halfAt:(UInt64)offset { return [self byteAt:offset] | [self byteAt:offset + 1] << 8; }
+
+- (void)setHalf:(UInt64)value at:(UInt64)offset
+{
+    [self setByte:value & 255 at:offset];
+    [self setByte:value >> 8 at:offset + 1];
+}
+
+- (UInt64)numberAt:(UInt64)offset
+{
+    NumberWord *word = [NumberWord at:self.place + offset];
+    return word.value;
+}
+
+- (void)setNumber:(UInt64)value at:(UInt64)offset
+{
+    NumberWord *word = [NumberWord at:self.place + offset];
+    word.value = (UInt32)value;
+}
 
 @end
 

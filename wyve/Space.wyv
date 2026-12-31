@@ -1,0 +1,124 @@
+// Which blocks of the disk are free, and where on it everything is. In place of a part of xv6's `fs.c`.
+#import "Blocks.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+
+@interface DiskMemory : CLibrary
+/// Where the kernel has `DiskWords`
+@symbol("disk_words")
++ (UInt64)words;
+/// Prints what the disk has no more of.
+@symbol("disk_full")
++ (void)sayFull:(UInt64)what;
+@symbol("disk_orphan")
++ (void)sayOrphan:(UInt64)number;
+@symbol("disk_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 NO_FILE_SYSTEM = 0;
+const UInt64 FREE_ALREADY = 1;
+const UInt64 NO_INODE_IN_MEMORY = 2;
+const UInt64 LOCKS_NOTHING = 3;
+const UInt64 INODE_WITHOUT_KIND = 4;
+const UInt64 UNLOCKS_WHAT_IT_HAS_NOT = 5;
+const UInt64 BEHIND_THE_LAST_BLOCK = 6;
+
+/// What `sayFull:` is about
+const UInt64 BLOCKS = 0;
+const UInt64 INODES = 1;
+
+const UInt64 DISK_MAGIC = 0x10203040;
+const UInt64 DISK_WORDS_BYTES = 32;
+
+/// xv6's `struct superblock`, the second block of the disk: it is written once, when the disk is made
+@interface DiskWords : Device
+@property UInt32 magic;
+@property UInt32 size;          // all blocks
+@property UInt32 forFiles;
+@property UInt32 inodes;
+@property UInt32 forLog;
+@property UInt32 logStart;
+@property UInt32 inodeStart;
+@property UInt32 mapStart;      // the blocks that have a bit for each block, which is 1 if it is used
+@end
+
+/// How many bits a block of the map has
+const UInt64 MAP_BITS = 8 * BLOCK;
+
+@interface Space
+/// Reads where everything is. It stops the kernel if there is no file system.
++ (void)readFrom:(UInt64)disk;
+/// The number of a block that was free, and has only zeros now, or 0 if there is none.
++ (UInt64)takeFrom:(UInt64)disk;
++ (void)give:(UInt64)number of:(UInt64)disk;
+@end
+
+@implementation Space
+
++ (void)readFrom:(UInt64)disk
+{
+    Bytes here = {.place = [DiskMemory words]};
+    [Blocks with:1 of:disk do:^(Block block) {
+        [here copy:DISK_WORDS_BYTES from:[block bytes]];
+        return 0;
+    }];
+    DiskWords *words = [DiskWords at:here.place];
+    if (words.magic != DISK_MAGIC) { [DiskMemory stopFor:NO_FILE_SYSTEM]; }
+}
+
+/// The first of `count` bits that is 0, or `count`.
++ (UInt64)firstFreeIn:(Bytes)map count:(UInt64)count
+{
+    for (UInt64 i = 0; i < count; i++) {
+        if ((([map byteAt:i / 8] >> i % 8) & 1) == 0) { return i; }
+    }
+    return count;
+}
+
++ (UInt64)takeFrom:(UInt64)disk
+{
+    DiskWords *words = [DiskWords at:[DiskMemory words]];
+    UInt64 size = words.size;
+    UInt64 start = words.mapStart;
+    for (UInt64 first = 0; first < size; first += MAP_BITS) {
+        UInt64 count = size - first < MAP_BITS ? size - first : MAP_BITS;
+        UInt64 found = [Blocks with:start + first / MAP_BITS of:disk do:^(Block block) {
+            Bytes map = [block bytes];
+            UInt64 i = [Space firstFreeIn:map count:count];
+            if (i < count) {
+                [map setByte:[map byteAt:i / 8] | 1 << i % 8 at:i / 8];
+                [Logs write:block];
+            }
+            return i;
+        }];
+        if (found < count) {
+            // what somebody else had there is not for who gets it
+            [Blocks with:first + found of:disk do:^(Block block) {
+                [[block bytes] clear:BLOCK];
+                [Logs write:block];
+                return 0;
+            }];
+            return first + found;
+        }
+    }
+    [DiskMemory sayFull:BLOCKS];
+    return 0;
+}
+
++ (void)give:(UInt64)number of:(UInt64)disk
+{
+    DiskWords *words = [DiskWords at:[DiskMemory words]];
+    [Blocks with:words.mapStart + number / MAP_BITS of:disk do:^(Block block) {
+        Bytes map = [block bytes];
+        UInt64 i = number % MAP_BITS;
+        UInt64 bit = 1 << i % 8;
+        UInt64 byte = [map byteAt:i / 8];
+        if ((byte & bit) == 0) { [DiskMemory stopFor:FREE_ALREADY]; }
+        [map setByte:byte - bit at:i / 8];
+        [Logs write:block];
+        return 0;
+    }];
+}
+
+@end

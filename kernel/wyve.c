@@ -9,6 +9,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "buf.h"
+#include "stat.h"
 #include "defs.h"
 
 // wyve/Pages.wyv
@@ -761,4 +762,170 @@ sys_sync(void)
 {
   Logs_waitForDisk();
   return 0;
+}
+
+// wyve/Space.wyv
+static struct superblock sb;
+_Static_assert(sizeof(sb) == 32 && __builtin_offsetof(struct superblock, bmapstart) == 28 && FSMAGIC == 0x10203040, "struct superblock");
+
+void Space_readFrom_(uint64);
+
+uint64
+disk_words(void)
+{
+  return (uint64)&sb;
+}
+
+void
+disk_full(uint64 what)
+{
+  printk(what ? "ialloc: no inodes\n" : "balloc: out of blocks\n");
+}
+
+void
+disk_orphan(uint64 inum)
+{
+  printk("ireclaim: orphaned inode %d\n", (int)inum);
+}
+
+void
+disk_panic(uint64 reason)
+{
+  static char *why[] = {
+      "invalid file system", "freeing free block", "iget: no inodes", "ilock", "ilock: no type", "iunlock", "bmap: out of range",
+  };
+  panic(why[reason]);
+}
+
+// wyve/Inodes.wyv. A record on the disk and the end of a `struct inode` are the same.
+#define IN(member, place) (__builtin_offsetof(struct inode, member) == place)
+#define ON(member, place) (__builtin_offsetof(struct dinode, member) == place)
+_Static_assert(IN(dev, 0) && IN(inum, 4) && IN(ref, 8) && IN(lock, 16) && IN(valid, 64) && IN(type, 68) && IN(major, 70) && IN(minor, 72) &&
+                   IN(nlink, 74) && IN(size, 76) && IN(addrs, 80) && sizeof(struct inode) == 136 && NINODE == 50,
+               "struct inode");
+_Static_assert(ON(type, 0) && ON(major, 2) && ON(minor, 4) && ON(nlink, 6) && ON(size, 8) && ON(addrs, 12) && sizeof(struct dinode) == 64 &&
+                   NDIRECT == 12,
+               "struct dinode");
+
+static struct {
+  struct spinlock lock;
+  struct inode inode[NINODE];
+} itable;
+_Static_assert(__builtin_offsetof(typeof(itable), inode) == 24, "itable");
+
+void Inodes_start(void);
+void Inodes_reclaimOf_(uint64);
+uint64 Inodes_makeKind_of_(uint64, uint64);
+uint64 Inodes_find_of_(uint64, uint64);
+uint64 Inodes_share_(uint64);
+void Inodes_leave_(uint64);
+void Inodes_take_(uint64);
+void Inodes_give_(uint64);
+void Inodes_writeRecord_(uint64);
+void Inodes_empty_(uint64);
+// a `Buffer` is a bool and a number
+long Inodes_read_to_from_count_(uint64, _Bool, uint64, uint64, uint64);
+long Inodes_write_from_at_count_(uint64, _Bool, uint64, uint64, uint64);
+
+uint64
+inode_table(void)
+{
+  return (uint64)&itable;
+}
+
+uint64
+inode_name(void)
+{
+  return (uint64)"inode";
+}
+
+void
+iinit(void)
+{
+  Inodes_start();
+}
+
+void
+fsinit(int dev)
+{
+  Space_readFrom_(dev);
+  initlog(dev, &sb);
+  Inodes_reclaimOf_(dev);
+}
+
+struct inode *
+ialloc(uint dev, short type)
+{
+  return (struct inode *)Inodes_makeKind_of_(type, dev);
+}
+
+struct inode *
+iget(uint dev, uint inum)
+{
+  return (struct inode *)Inodes_find_of_(inum, dev);
+}
+
+struct inode *
+idup(struct inode *ip)
+{
+  return (struct inode *)Inodes_share_((uint64)ip);
+}
+
+void
+ilock(struct inode *ip)
+{
+  Inodes_take_((uint64)ip);
+}
+
+void
+iunlock(struct inode *ip)
+{
+  Inodes_give_((uint64)ip);
+}
+
+void
+iput(struct inode *ip)
+{
+  Inodes_leave_((uint64)ip);
+}
+
+void
+iunlockput(struct inode *ip)
+{
+  Inodes_give_((uint64)ip);
+  Inodes_leave_((uint64)ip);
+}
+
+void
+iupdate(struct inode *ip)
+{
+  Inodes_writeRecord_((uint64)ip);
+}
+
+void
+itrunc(struct inode *ip)
+{
+  Inodes_empty_((uint64)ip);
+}
+
+void
+stati(struct inode *ip, struct stat *st)
+{
+  st->dev = ip->dev;
+  st->ino = ip->inum;
+  st->type = ip->type;
+  st->nlink = ip->nlink;
+  st->size = ip->size;
+}
+
+int
+readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
+{
+  return Inodes_read_to_from_count_((uint64)ip, user_dst != 0, dst, off, n);
+}
+
+int
+writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
+{
+  return Inodes_write_from_at_count_((uint64)ip, user_src != 0, src, off, n);
 }
