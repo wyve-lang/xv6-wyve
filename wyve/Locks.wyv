@@ -28,7 +28,7 @@ const UInt64 INTERRUPTS_ARE_ON = 2;
 const UInt64 NOBODY_WAITS = 3;
 
 /// xv6's `struct spinlock`
-@interface Lock : Device
+@interface LockWords : Device
 @property UInt32 isTaken;
 @offset(8)
 @property UInt64 name;
@@ -42,49 +42,69 @@ const UInt64 NOBODY_WAITS = 3;
 @property UInt32 before;        // did they come before the first time?
 @end
 
+/// A lock, by where it is. No other number is one.
+@interface Lock : Struct
+@property (readonly) UInt64 place;
+/// Does the work while nobody else has the lock. It is given back at the end, whichever way the work ends: nobody can forget it.
+- (UInt64)hold:(UInt64 (^)(void))work;
+@end
+
+/// For the C of xv6, which takes a lock at one place and gives it back at another. Wyve says `hold:`.
 @interface Locks
-+ (void)start:(UInt64)lock named:(UInt64)name;
-+ (void)take:(UInt64)lock;
-+ (void)give:(UInt64)lock;
++ (void)start:(Lock)lock named:(UInt64)name;
++ (void)take:(Lock)lock;
++ (void)give:(Lock)lock;
 /// Has this processor taken it? Interrupts have to wait.
-+ (BOOL)has:(UInt64)lock;
++ (BOOL)has:(Lock)lock;
 /// These two belong together, and may be inside of each other.
 + (void)holdInterrupts;
 + (void)releaseInterrupts;
 @end
 
+@implementation Lock
+
+- (UInt64)hold:(UInt64 (^)(void))work
+{
+    [Locks take:self];
+    UInt64 result = work();
+    [Locks give:self];
+    return result;
+}
+
+@end
+
 @implementation Locks
 
-+ (void)start:(UInt64)lock named:(UInt64)name
++ (void)start:(Lock)lock named:(UInt64)name
 {
-    Lock *l = [Lock at:lock];
+    LockWords *l = [LockWords at:lock.place];
     l.name = name;
     l.isTaken = 0;
     l.processor = 0;
 }
 
-+ (void)take:(UInt64)lock
++ (void)take:(Lock)lock
 {
     // an interrupt on this processor that wants the same lock would wait for ever
     [Locks holdInterrupts];
     if ([Locks has:lock]) { [Processors stopFor:TAKEN_TWICE]; }
-    while ([Processors swapAt:lock] != 0) { }
-    Lock *l = [Lock at:lock];
+    while ([Processors swapAt:lock.place] != 0) { }
+    LockWords *l = [LockWords at:lock.place];
     l.processor = [Processors this];
 }
 
-+ (void)give:(UInt64)lock
++ (void)give:(Lock)lock
 {
     if (![Locks has:lock]) { [Processors stopFor:NOT_TAKEN]; }
-    Lock *l = [Lock at:lock];
+    LockWords *l = [LockWords at:lock.place];
     l.processor = 0;
-    [Processors clearAt:lock];
+    [Processors clearAt:lock.place];
     [Locks releaseInterrupts];
 }
 
-+ (BOOL)has:(UInt64)lock
++ (BOOL)has:(Lock)lock
 {
-    Lock *l = [Lock at:lock];
+    LockWords *l = [LockWords at:lock.place];
     return l.isTaken != 0 && l.processor == [Processors this];
 }
 

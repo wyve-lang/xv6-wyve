@@ -10,10 +10,31 @@
 + (UInt64)end;
 @symbol("kmem_bad")
 + (void)stopForBadPage;
+/// As xv6's `memmove`
+@symbol("kernel_move")
++ (void)to:(UInt64)to from:(UInt64)from count:(UInt64)count;
 @end
 
 const UInt64 PAGE = 4096;
 const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
+
+/// Bytes that the kernel can get at as they are, by where they begin. An address of a process is none: see `Address` in Tables.wyv.
+@interface Bytes : Struct
+@property (readonly) UInt64 place;
+- (Bytes)after:(UInt64)count;
+- (void)copy:(UInt64)count from:(Bytes)from;
+@end
+
+/// A page of memory, by where it is. No other number is one.
+@interface Page : Struct
+@property (readonly) UInt64 place;
+/// `NO` for the page that is given when there is none left
+- (BOOL)isThere;
+/// The bytes from there on, up to the end of the page. There are none after it, and who asks for them is stopped.
+- (Bytes)at:(UInt64)offset count:(UInt64)count;
+/// Every byte gets this one.
+- (void)fill:(UInt64)byte;
+@end
 
 /// A page that nobody uses. The first word of it says where the next one is.
 @interface FreePage : Device
@@ -30,54 +51,83 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
 @end
 
 @interface Pages
-/// Every byte of the page gets this one.
-+ (void)fill:(UInt64)page with:(UInt64)byte;
 + (void)start;
-+ (void)give:(UInt64)page;
-/// 0 if there is none left.
-+ (UInt64)take;
++ (Page)take;
++ (void)give:(Page)page;
 @end
 
-@implementation Pages
+@implementation Bytes
 
-+ (void)fill:(UInt64)page with:(UInt64)byte
+- (Bytes)after:(UInt64)count { return (Bytes){.place = self.place + count}; }
+
+- (void)copy:(UInt64)count from:(Bytes)from { [Kernel to:self.place from:from.place count:count]; }
+
+@end
+
+@implementation Page
+
+- (BOOL)isThere { return self.place != 0; }
+
+- (Bytes)at:(UInt64)offset count:(UInt64)count
+{
+    if (offset > PAGE || count > PAGE - offset) { [Kernel stopForBadPage]; }
+    return (Bytes){.place = self.place + offset};
+}
+
+- (void)fill:(UInt64)byte
 {
     UInt64 word = byte * 0x0101010101010101;
     for (UInt64 i = 0; i < PAGE; i += 8) {
-        Word *w = [Word at:page + i];
+        Word *w = [Word at:self.place + i];
         w.value = word;
     }
 }
 
+@end
+
+@implementation Pages
+
 + (void)start
 {
-    for (UInt64 page = ([Kernel end] + PAGE - 1) / PAGE * PAGE; page + PAGE <= TOP; page += PAGE) { [Pages give:page]; }
+    for (UInt64 place = ([Kernel end] + PAGE - 1) / PAGE * PAGE; place + PAGE <= TOP; place += PAGE) { [Pages give:(Page){.place = place}]; }
 }
 
-+ (void)give:(UInt64)page
+/// Only for who has the lock.
++ (UInt64)putFirst:(UInt64)place
 {
-    if (page % PAGE != 0 || page < [Kernel end] || page >= TOP) { [Kernel stopForBadPage]; }
+    FreePage *page = [FreePage at:place];
+    Free *all = [Free shared];
+    page.next = all.first;
+    all.first = place;
+    return place;
+}
+
+/// Only for who has the lock.
++ (UInt64)takeFirst
+{
+    Free *all = [Free shared];
+    UInt64 first = all.first;
+    if (first == 0) { return 0; }
+    FreePage *page = [FreePage at:first];
+    all.first = page.next;
+    return first;
+}
+
++ (void)give:(Page)page
+{
+    UInt64 place = page.place;
+    if (place % PAGE != 0 || place < [Kernel end] || place >= TOP) { [Kernel stopForBadPage]; }
     // junk, so that who still uses it notices
-    [Pages fill:page with:1];
-    FreePage *free = [FreePage at:page];
-    Free *all = [Free shared];
-    [Locks take:[Kernel pagesLock]];
-    free.next = all.first;
-    all.first = page;
-    [Locks give:[Kernel pagesLock]];
+    [page fill:1];
+    Lock lock = {.place = [Kernel pagesLock]};
+    [lock hold:^{ return [Pages putFirst:place]; }];
 }
 
-+ (UInt64)take
++ (Page)take
 {
-    Free *all = [Free shared];
-    [Locks take:[Kernel pagesLock]];
-    UInt64 page = all.first;
-    if (page != 0) {
-        FreePage *free = [FreePage at:page];
-        all.first = free.next;
-    }
-    [Locks give:[Kernel pagesLock]];
-    if (page != 0) { [Pages fill:page with:5]; }
+    Lock lock = {.place = [Kernel pagesLock]};
+    Page page = {.place = [lock hold:^{ return [Pages takeFirst]; }]};
+    if ([page isThere]) { [page fill:5]; }
     return page;
 }
 

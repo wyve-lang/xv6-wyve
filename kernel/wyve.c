@@ -53,10 +53,10 @@ kalloc(void)
   return (void *)Pages_take();
 }
 
-// wyve/Tables.wyv. Only numbers of 64 bits and bools go from one side to the other: how one of 32 bits is passed on RISC-V is not
+// wyve/Tables.wyv. What is a `Table`, a `Page` or an `Address` there is a number of 64 bits here. Only numbers of 64 bits and bools go from one side to the other: how one of 32 bits is passed on RISC-V is not
 // something that wyvec knows yet.
-uint64 Tables_entryIn_for_making_(uint64, uint64, _Bool);
-uint64 Tables_memoryIn_for_(uint64, uint64);
+uint64 Tables_slotIn_for_making_(uint64, uint64, _Bool);
+uint64 Tables_pageIn_for_(uint64, uint64);
 _Bool Tables_has_address_(uint64, uint64);
 _Bool Tables_map_size_to_in_with_(uint64, uint64, uint64, uint64, uint64);
 void Tables_unmap_pages_in_giving_(uint64, uint64, uint64, _Bool);
@@ -138,13 +138,13 @@ kvmmap(pagetable_t t, uint64 va, uint64 pa, uint64 sz, int perm)
 pte_t *
 walk(pagetable_t t, uint64 va, int alloc)
 {
-  return (pte_t *)Tables_entryIn_for_making_((uint64)t, va, alloc != 0);
+  return (pte_t *)Tables_slotIn_for_making_((uint64)t, va, alloc != 0);
 }
 
 uint64
 walkaddr(pagetable_t t, uint64 va)
 {
-  return Tables_memoryIn_for_((uint64)t, va);
+  return Tables_pageIn_for_((uint64)t, va);
 }
 
 int
