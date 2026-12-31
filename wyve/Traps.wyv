@@ -3,6 +3,7 @@
 #import "Calls.wyv"
 #import "Clock.wyv"
 #import "Console.wyv"
+#import "Drive.wyv"
 #import "Families.wyv"
 #import "Folders.wyv"
 #import "Inodes.wyv"
@@ -54,10 +55,8 @@
 + (void)leaveTo:(UInt64)table;
 @end
 
-/// What is still in C: the disk, and what is printed.
+/// What is still in C: what is printed.
 @interface TrapMemory : CLibrary
-@symbol("virtio_disk_intr")
-+ (void)diskInterrupted;
 @symbol("trap_unknown")
 + (void)sayUnknown:(UInt64)device;
 @symbol("trap_unexpected")
@@ -144,7 +143,7 @@ const UInt64 THREE_LEVELS = 8 << 60;
     if (device == OF_THE_CONSOLE) {
         [Console interrupted];
     } else if (device == OF_THE_DISK) {
-        [TrapMemory diskInterrupted];
+        [Drive interrupted];
     } else {
         [TrapMemory sayUnknown:device];
     }

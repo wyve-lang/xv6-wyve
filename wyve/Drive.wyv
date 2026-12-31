@@ -1,0 +1,288 @@
+// The disk that QEMU makes up for the machine: "virtio" is how the two talk about it. In place of xv6's `virtio_disk.c`.
+//
+// The kernel writes down in memory what it wants, says so, and an interrupt comes when it is done. All of that memory is one place, which C
+// has for it, and which both sides read and write.
+#import "Locks.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+
+@interface DriveMemory : CLibrary
+/// 1024 bytes of 0
+@symbol("drive_place")
++ (UInt64)place;
+@symbol("drive_name")
++ (UInt64)name;
+/// kernel/registers.S: what comes before is there for the devices before what follows, and the other way round.
+@symbol("device_fence")
++ (void)finishBefore;
+@symbol("drive_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 NO_DRIVE = 0;
+const UInt64 DRIVE_WANTS_MORE = 1;
+const UInt64 IN_USE_ALREADY = 2;
+const UInt64 TOO_FEW_PARTS = 3;
+const UInt64 DRIVE_FAILED = 4;
+const UInt64 NOT_ASKED_FOR = 5;
+
+const UInt64 DRIVE = 0x10001000;
+
+@interface DriveRegisters : Device
+@property UInt32 magic;
+@property UInt32 version;
+@property UInt32 kind;
+@property UInt32 maker;
+@property UInt32 offers;        // a bit for each thing it can do
+@offset(32)
+@property UInt32 accepted;      // those of them that are used here
+@offset(48)
+@property UInt32 queue;         // the next ones are about this queue
+@property UInt32 mostParts;
+@property UInt32 parts;
+@offset(68)
+@property UInt32 isReady;
+@offset(80)
+@property UInt32 look;          // writing the number of a queue says that something new is in it
+@offset(96)
+@property UInt32 why;           // why it interrupts,
+@property UInt32 seen;          // and which of that was seen
+@offset(112)
+@property UInt32 state;
+@offset(128)
+@property UInt32 partsLow;
+@property UInt32 partsHigh;
+@offset(144)
+@property UInt32 wantedLow;
+@property UInt32 wantedHigh;
+@offset(160)
+@property UInt32 doneLow;
+@property UInt32 doneHigh;
+@end
+
+const UInt32 DRIVE_MAGIC = 0x74726976;
+const UInt32 FROM_QEMU = 0x554d4551;
+const UInt32 IS_A_DISK = 2;
+
+/// For `state`: each step says those before it as well.
+const UInt32 WAS_FOUND = 1;
+const UInt32 IS_KNOWN = WAS_FOUND + 2;
+const UInt32 HAS_AGREED = IS_KNOWN + 8;
+const UInt32 GOES = HAS_AGREED + 4;
+const UInt32 AGREEMENT = 8;
+
+/// What it may offer and is not used here: a disk that can only be read, commands of SCSI, two about its cache, more queues, and three about
+/// how the queue is laid out
+const UInt64 NOT_USED = 1 << 5 | 1 << 7 | 1 << 9 | 1 << 11 | 1 << 12 | 1 << 27 | 1 << 28 | 1 << 29;
+
+/// What is where in the memory
+const UInt64 PARTS_AT = 0;
+const UInt64 WANTED_AT = 128;
+const UInt64 DONE_AT = 256;
+const UInt64 REQUESTS_AT = 384;
+const UInt64 OWN_AT = 512;
+
+/// A request has three parts, one after the other: what to do, the bytes, and a byte for how it went. There is room for two requests.
+const UInt64 PARTS = 8;
+const UInt64 PARTS_OF_ONE = 3;
+const UInt64 MOST_REQUESTS = 2;
+
+@interface PartWords : Device
+@property UInt64 place;
+@property UInt32 count;
+@property UInt32 how;           // two numbers of 16 bits: what follows, and which part is next
+@end
+
+/// For `how`
+const UInt32 GOES_ON = 1;
+const UInt32 DRIVE_WRITES = 2;
+const UInt32 NEXT_PART = 1 << 16;
+
+/// The begin of the two rings: who writes there counts in the second 16 bits, and starts again after 65,535. The first ones stay 0.
+@interface RingWords : Device
+@property UInt32 count;
+@end
+
+const UInt32 ONE_IN_RING = 1 << 16;
+const UInt64 RING_COUNTS = 1 << 16;
+
+@interface DoneWords : Device
+@property UInt32 part;          // the first one of the request
+@property UInt32 count;
+@end
+
+@interface RequestWords : Device
+@property UInt32 writes;
+@offset(8)
+@property UInt64 sector;
+@property Byte failed;          // the drive writes 0 here if all went well
+@offset(20)
+@property UInt32 state;         // this one is only for the kernel
+@end
+
+const UInt32 IS_FREE = 0;
+const UInt32 IS_ON_ITS_WAY = 1;
+const UInt32 IS_DONE = 2;
+
+/// What only the kernel uses: its lock, and then this
+@interface DriveWords : Device
+@offset(24)
+@property UInt64 asked;         // how many requests there ever were,
+@property UInt64 answered;      // and how many of them came back
+@end
+
+/// The drive counts in these.
+const UInt64 SECTOR = 512;
+
+@interface Drive
++ (void)start;
+/// Reads `count` bytes from the disk, or writes them there. The process sleeps until that is done.
++ (void)move:(Bytes)bytes count:(UInt64)count sector:(UInt64)sector writing:(BOOL)writing;
+/// Requests are done.
++ (void)interrupted;
+@end
+
+@implementation Drive
+
++ (UInt64)own { return [DriveMemory place] + OWN_AT; }
+
++ (Lock)lock { return (Lock){.place = [Drive own]}; }
+
++ (UInt64)request:(UInt64)index { return [DriveMemory place] + REQUESTS_AT + index * 32; }
+
++ (void)start
+{
+    [Locks start:[Drive lock] named:[DriveMemory name]];
+    DriveRegisters *drive = [DriveRegisters at:DRIVE];
+    if (drive.magic != DRIVE_MAGIC || drive.version != 2 || drive.kind != IS_A_DISK || drive.maker != FROM_QEMU) {
+        [DriveMemory stopFor:NO_DRIVE];
+    }
+    drive.state = 0;
+    drive.state = WAS_FOUND;
+    drive.state = IS_KNOWN;
+    UInt64 offers = drive.offers;
+    drive.accepted = (UInt32)(offers - (offers & NOT_USED));
+    drive.state = HAS_AGREED;
+    if ((drive.state & AGREEMENT) == 0) { [DriveMemory stopFor:DRIVE_WANTS_MORE]; }
+    drive.queue = 0;
+    if (drive.isReady != 0) { [DriveMemory stopFor:IN_USE_ALREADY]; }
+    if (drive.mostParts < PARTS) { [DriveMemory stopFor:TOO_FEW_PARTS]; }
+    drive.parts = (UInt32)PARTS;
+    UInt64 place = [DriveMemory place];
+    drive.partsLow = (UInt32)((place + PARTS_AT) & 0xffffffff);
+    drive.partsHigh = (UInt32)(place + PARTS_AT >> 32);
+    drive.wantedLow = (UInt32)((place + WANTED_AT) & 0xffffffff);
+    drive.wantedHigh = (UInt32)(place + WANTED_AT >> 32);
+    drive.doneLow = (UInt32)((place + DONE_AT) & 0xffffffff);
+    drive.doneHigh = (UInt32)(place + DONE_AT >> 32);
+    drive.isReady = 1;
+    drive.state = GOES;
+}
+
++ (void)setPart:(UInt64)index place:(UInt64)place count:(UInt64)count how:(UInt32)how
+{
+    PartWords *part = [PartWords at:[DriveMemory place] + PARTS_AT + index * 16];
+    part.place = place;
+    part.count = (UInt32)count;
+    part.how = how;
+}
+
+/// Tells the drive that there is a request which begins with that part.
++ (void)ask:(UInt64)part
+{
+    DriveWords *words = [DriveWords at:[Drive own]];
+    UInt64 asked = words.asked;
+    Bytes ring = {.place = [DriveMemory place] + WANTED_AT + 4 + asked % PARTS * 2};
+    [ring setByte:part at:0];
+    [ring setByte:0 at:1];
+    [DriveMemory finishBefore];
+    asked += 1;
+    words.asked = asked;
+    RingWords *wanted = [RingWords at:[DriveMemory place] + WANTED_AT];
+    wanted.count = (UInt32)(asked % RING_COUNTS) * ONE_IN_RING;
+    [DriveMemory finishBefore];
+    DriveRegisters *drive = [DriveRegisters at:DRIVE];
+    drive.look = 0;
+}
+
+/// The number of the request, or `MOST_REQUESTS` if there is no room. Only for who has the lock, as the next two.
++ (UInt64)begin:(Bytes)bytes count:(UInt64)count sector:(UInt64)sector writing:(BOOL)writing
+{
+    for (UInt64 i = 0; i < MOST_REQUESTS; i++) {
+        UInt64 place = [Drive request:i];
+        RequestWords *request = [RequestWords at:place];
+        if (request.state != IS_FREE) { continue; }
+        request.state = IS_ON_ITS_WAY;
+        request.writes = writing ? 1 : 0;
+        request.sector = sector;
+        request.failed = 255;
+        UInt64 first = i * PARTS_OF_ONE;
+        UInt32 next = (UInt32)first + 1;
+        [Drive setPart:first place:place count:16 how:GOES_ON + next * NEXT_PART];
+        [Drive setPart:first + 1 place:bytes.place count:count how:(writing ? GOES_ON : GOES_ON + DRIVE_WRITES) + (next + 1) * NEXT_PART];
+        [Drive setPart:first + 2 place:place + 16 count:1 how:DRIVE_WRITES];
+        [Drive ask:first];
+        return i;
+    }
+    [Processes prepareToWaitFor:[DriveMemory place]];
+    return MOST_REQUESTS;
+}
+
+/// 1 if it is done: then there is room for another one.
++ (UInt64)end:(UInt64)index
+{
+    UInt64 place = [Drive request:index];
+    RequestWords *request = [RequestWords at:place];
+    if (request.state != IS_DONE) {
+        [Processes prepareToWaitFor:place];
+        return 0;
+    }
+    request.state = IS_FREE;
+    [Processes wakeAllFor:[DriveMemory place]];
+    return 1;
+}
+
++ (UInt64)look
+{
+    DriveRegisters *drive = [DriveRegisters at:DRIVE];
+    // more may be done from here on: then this finds it as well, and the next interrupt finds nothing
+    drive.seen = drive.why & 3;
+    [DriveMemory finishBefore];
+    DriveWords *words = [DriveWords at:[Drive own]];
+    RingWords *done = [RingWords at:[DriveMemory place] + DONE_AT];
+    while (done.count >> 16 != words.answered % RING_COUNTS) {
+        [DriveMemory finishBefore];
+        UInt64 answered = words.answered;
+        DoneWords *one = [DoneWords at:[DriveMemory place] + DONE_AT + 4 + answered % PARTS * 8];
+        UInt64 part = one.part;
+        if (part % PARTS_OF_ONE != 0 || part / PARTS_OF_ONE >= MOST_REQUESTS) { [DriveMemory stopFor:NOT_ASKED_FOR]; }
+        UInt64 place = [Drive request:part / PARTS_OF_ONE];
+        RequestWords *request = [RequestWords at:place];
+        if (request.state != IS_ON_ITS_WAY) { [DriveMemory stopFor:NOT_ASKED_FOR]; }
+        if (request.failed != 0) { [DriveMemory stopFor:DRIVE_FAILED]; }
+        request.state = IS_DONE;
+        [Processes wakeAllFor:place];
+        words.answered = answered + 1;
+    }
+    return 0;
+}
+
++ (void)move:(Bytes)bytes count:(UInt64)count sector:(UInt64)sector writing:(BOOL)writing
+{
+    Lock lock = [Drive lock];
+    UInt64 index = [lock hold:^{ return [Drive begin:bytes count:count sector:sector writing:writing]; }];
+    while (index == MOST_REQUESTS) {
+        [Processes sleep];
+        index = [lock hold:^{ return [Drive begin:bytes count:count sector:sector writing:writing]; }];
+    }
+    UInt64 mine = index;
+    while ([lock hold:^{ return [Drive end:mine]; }] == 0) { [Processes sleep]; }
+}
+
++ (void)interrupted
+{
+    Lock lock = [Drive lock];
+    [lock hold:^{ return [Drive look]; }];
+}
+
+@end
