@@ -292,7 +292,8 @@ pop_off(void)
 // wyve/Processes.wyv
 #define AT(member, place) (__builtin_offsetof(struct proc, member) == place)
 _Static_assert(AT(state, 24) && AT(chan, 32) && AT(killed, 40) && AT(xstate, 44) && AT(pid, 48) && AT(sz, 72) && AT(pagetable, 80) &&
-                   sizeof(struct proc) == 360 && NPROC == 64 && SLEEPING == 2 && RUNNABLE == 3 && __builtin_offsetof(struct cpu, proc) == 0,
+                   sizeof(struct proc) == 360 && NPROC == 64 && SLEEPING == 2 && RUNNABLE == 3 && RUNNING == 4 &&
+                   __builtin_offsetof(struct cpu, proc) == 0 && __builtin_offsetof(struct cpu, context) == 8,
                "struct proc");
 
 void Processes_kill_(uint64);
@@ -312,15 +313,27 @@ process_first(void)
 }
 
 void
-process_switch(void)
+process_panic(uint64 reason)
 {
-  sched();
+  static char *why[] = {"sleep_prepare: zero chan", "sched p->lock", "sched locks", "sched RUNNING", "sched interruptible"};
+  panic(why[reason]);
+}
+
+void Processes_letOthersRun(void);
+void Turns_go(void);
+
+void
+sched(void)
+{
+  Processes_letOthersRun();
 }
 
 void
-process_panic(void)
+scheduler(void)
 {
-  panic("sleep_prepare: zero chan");
+  Turns_go();
+  for (;;)
+    ;
 }
 
 void

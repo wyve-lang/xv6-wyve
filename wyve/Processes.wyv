@@ -6,13 +6,27 @@
 /// Where the first process is. There are `MOST_PROCESSES` of them, one after the other.
 @symbol("process_first")
 + (UInt64)first;
-/// Another process goes on, and this one when its turn has come again: that returns then. Only for who has the lock of the process that is
-/// running, and no other. In between the lock is given back and taken again.
-@symbol("process_switch")
-+ (void)letOthersRun;
 @symbol("process_panic")
-+ (void)stopForNothing;
++ (void)stopFor:(UInt64)reason;
 @end
+
+const UInt64 WAITS_FOR_NOTHING = 0;
+const UInt64 LEAVES_WITHOUT_ITS_LOCK = 1;
+const UInt64 LEAVES_WITH_ANOTHER_LOCK = 2;
+const UInt64 LEAVES_WHILE_IT_RUNS = 3;
+const UInt64 LEAVES_WITH_INTERRUPTS = 4;
+
+/// kernel/swtch.S
+@interface Switch : CLibrary
+/// Puts the registers of who runs now to the place `from`, and goes on with those at `to`. It returns when somebody does the same with `from`
+/// at the other side, maybe on another processor.
+@symbol("swtch")
++ (void)from:(UInt64)from to:(UInt64)to;
+@end
+
+/// Where the registers are in xv6's `struct proc` and `struct cpu`
+const UInt64 PROCESS_REGISTERS = 96;
+const UInt64 PROCESSOR_REGISTERS = 8;
 
 /// How many processes there can be, and how many bytes xv6's `struct proc` has
 const UInt64 MOST_PROCESSES = 64;
@@ -21,6 +35,7 @@ const UInt64 PROCESS_BYTES = 360;
 /// What a process does, as in xv6's `enum procstate`
 const UInt32 SLEEPS = 2;
 const UInt32 WANTS_TO_RUN = 3;
+const UInt32 IS_RUNNING = 4;
 
 /// xv6's `struct proc`, as far as it is needed here. Only for who has its lock:
 @interface ProcessWords : Device
@@ -68,6 +83,9 @@ const UInt32 WANTS_TO_RUN = 3;
 + (void)wakeAllFor:(UInt64)what;
 /// Others have a turn, and this process then goes on.
 + (void)yield;
+/// Others go on, and this process when its turn has come again: that returns then. Only for who has its lock and no other, and has written down
+/// what it does instead of running. In between the lock is given back and taken again.
++ (void)letOthersRun;
 + (BOOL)isKilled:(Process)process;
 /// Asks it to end, which it does when it goes back to its own program.
 + (void)kill:(Process)process;
@@ -145,7 +163,7 @@ const UInt32 WANTS_TO_RUN = 3;
     ProcessWords *words = [ProcessWords at:place];
     if (words.waitsFor != 0) {
         words.state = SLEEPS;
-        [ProcessMemory letOthersRun];
+        [Processes letOthersRun];
     }
     return 0;
 }
@@ -154,7 +172,7 @@ const UInt32 WANTS_TO_RUN = 3;
 {
     ProcessWords *words = [ProcessWords at:place];
     words.state = WANTS_TO_RUN;
-    [ProcessMemory letOthersRun];
+    [Processes letOthersRun];
     return 0;
 }
 
@@ -179,9 +197,25 @@ const UInt32 WANTS_TO_RUN = 3;
     return 1;
 }
 
++ (void)letOthersRun
+{
+    Process me = [Process running];
+    if (![Locks has:[me lock]]) { [ProcessMemory stopFor:LEAVES_WITHOUT_ITS_LOCK]; }
+    Waiting *waiting = [Waiting at:[Processors this]];
+    if (waiting.depth != 1) { [ProcessMemory stopFor:LEAVES_WITH_ANOTHER_LOCK]; }
+    ProcessWords *words = [ProcessWords at:me.place];
+    if (words.state == IS_RUNNING) { [ProcessMemory stopFor:LEAVES_WHILE_IT_RUNS]; }
+    if ([Processors interruptsAreOn] != 0) { [ProcessMemory stopFor:LEAVES_WITH_INTERRUPTS]; }
+    // if interrupts came before it took its lock is for this process to know, and not for the processor
+    UInt32 before = waiting.before;
+    [Switch from:me.place + PROCESS_REGISTERS to:[Processors this] + PROCESSOR_REGISTERS];
+    Waiting *there = [Waiting at:[Processors this]];
+    there.before = before;
+}
+
 + (void)prepareToWaitFor:(UInt64)what
 {
-    if (what == 0) { [ProcessMemory stopForNothing]; }
+    if (what == 0) { [ProcessMemory stopFor:WAITS_FOR_NOTHING]; }
     Process me = [Process running];
     UInt64 place = me.place;
     [[me lock] hold:^{ return [Processes at:place waitsFor:what]; }];

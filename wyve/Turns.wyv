@@ -1,0 +1,48 @@
+// Turns: every processor goes through the processes and lets each run that wants to. In place of the scheduler of xv6's `proc.c`.
+#import "Locks.wyv"
+#import "Processes.wyv"
+
+@interface Turns
+/// What a processor does once it is ready. This does not return.
++ (void)go;
+@end
+
+@implementation Turns
+
+/// 1 if the process wanted to run. It has had its turn then, and has its lock again, which it gave back in between. Only for who has that lock.
++ (UInt64)giveTo:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    if (words.state != WANTS_TO_RUN) { return 0; }
+    words.state = IS_RUNNING;
+    UInt64 processor = [Processors this];
+    ProcessorWords *here = [ProcessorWords at:processor];
+    here.process = place;
+    [Switch from:processor + PROCESSOR_REGISTERS to:place + PROCESS_REGISTERS];
+    // it has written down what it does now. Interrupts were as it wanted them; here they wait until the round is over
+    Waiting *waiting = [Waiting at:processor];
+    waiting.before = 0;
+    here.process = 0;
+    return 1;
+}
+
++ (void)go
+{
+    ProcessorWords *here = [ProcessorWords at:[Processors this]];
+    here.process = 0;
+    while (YES) {
+        // If all processes wait, only an interrupt can wake one: those that are there come now. After that they wait, so that none comes
+        // between the last look and the sleep, which one that waits ends as well.
+        [Processors letInterruptsCome];
+        [Processors letInterruptsWait];
+        BOOL any = NO;
+        for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+            Process process = [Processes at:i];
+            UInt64 place = process.place;
+            if ([[process lock] hold:^{ return [Turns giveTo:place]; }] != 0) { any = YES; }
+        }
+        if (!any) { [Processor waitForInterrupt]; }
+    }
+}
+
+@end
