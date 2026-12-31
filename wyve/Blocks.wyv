@@ -1,0 +1,206 @@
+// Blocks of the disk that are in memory: the last ones that were used stay there, and one process at a time has a block. In place of xv6's `bio.c`.
+#import "Locks.wyv"
+#import "SleepLocks.wyv"
+
+/// What xv6 has in C: the memory for the blocks, and the disk.
+@interface Disk : CLibrary
+/// The lock for the list of blocks
+@symbol("blocks_lock")
++ (UInt64)lockPlace;
+/// Where the list begins and ends: a `struct buf` that is no block
+@symbol("blocks_ends")
++ (UInt64)ends;
+@symbol("blocks_place")
++ (UInt64)placeOf:(UInt64)index;
+@symbol("blocks_count")
++ (UInt64)count;
+@symbol("blocks_name")
++ (UInt64)name;
+/// Reads the block at `place` from the disk, or writes it there. The process sleeps until that is done.
+@symbol("blocks_move")
++ (void)move:(UInt64)place writing:(BOOL)writing;
+@symbol("blocks_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 NONE_IS_FREE = 0;
+const UInt64 WRITTEN_BY_ANOTHER = 1;
+const UInt64 GIVEN_BY_ANOTHER = 2;
+
+/// xv6's `struct buf`, but for its bytes
+@interface BlockWords : Device
+@property UInt32 isRead;        // are the bytes of the disk in it?
+@offset(8)
+@property UInt32 disk;
+@property UInt32 number;
+@offset(64)
+@property UInt32 users;         // how many have it or wait for it
+@offset(72)
+@property UInt64 newer;         // the one that was used after this one,
+@property UInt64 older;         // and before
+@end
+
+/// A block in memory, by its `struct buf`.
+@interface Block : Struct
+@property (readonly) UInt64 place;
+/// The lock of who works with the block
+- (SleepLock)lock;
+@end
+
+@interface Blocks
++ (void)start;
+/// The block with that number, with its bytes. Nobody else has it until it is given back.
++ (Block)take:(UInt64)number of:(UInt64)disk;
+/// Writes it to the disk. Only for who has it, as the next.
++ (void)write:(Block)block;
++ (void)give:(Block)block;
+/// It stays in memory until `release:`, also when nobody has it.
++ (void)keep:(Block)block;
++ (void)release:(Block)block;
+@end
+
+@implementation Block
+
+- (SleepLock)lock { return (SleepLock){.place = self.place + 16}; }
+
+@end
+
+@implementation Blocks
+
++ (Lock)lock { return (Lock){.place = [Disk lockPlace]}; }
+
+/// Puts it at the beginning of the list, as the last one that was used.
++ (void)putFirst:(UInt64)place
+{
+    UInt64 ends = [Disk ends];
+    BlockWords *list = [BlockWords at:ends];
+    UInt64 second = list.older;
+    BlockWords *words = [BlockWords at:place];
+    words.newer = ends;
+    words.older = second;
+    BlockWords *after = [BlockWords at:second];
+    after.newer = place;
+    list.older = place;
+}
+
++ (void)start
+{
+    [Locks start:[Blocks lock] named:[Disk name]];
+    UInt64 ends = [Disk ends];
+    BlockWords *list = [BlockWords at:ends];
+    list.newer = ends;
+    list.older = ends;
+    for (UInt64 i = 0; i < [Disk count]; i++) {
+        Block block = {.place = [Disk placeOf:i]};
+        [SleepLocks start:[block lock] named:[Disk name]];
+        [Blocks putFirst:block.place];
+    }
+}
+
+/// Where the block is, with one user more, or 0 if there is no room for it. Only for who has the lock, as the next two.
++ (UInt64)find:(UInt64)number of:(UInt64)disk
+{
+    UInt64 ends = [Disk ends];
+    BlockWords *list = [BlockWords at:ends];
+    UInt64 place = list.older;
+    while (place != ends) {
+        BlockWords *words = [BlockWords at:place];
+        if (words.disk == disk && words.number == number) {
+            words.users = words.users + 1;
+            return place;
+        }
+        place = words.older;
+    }
+    // it is not here: in place of the one that nobody has used for the longest time
+    place = list.newer;
+    while (place != ends) {
+        BlockWords *words = [BlockWords at:place];
+        if (words.users == 0) {
+            words.disk = (UInt32)disk;
+            words.number = (UInt32)number;
+            words.isRead = 0;
+            words.users = 1;
+            return place;
+        }
+        place = words.newer;
+    }
+    return 0;
+}
+
++ (UInt64)addUser:(UInt64)place
+{
+    BlockWords *words = [BlockWords at:place];
+    words.users = words.users + 1;
+    return 0;
+}
+
+/// How many are left.
++ (UInt64)removeUser:(UInt64)place
+{
+    BlockWords *words = [BlockWords at:place];
+    UInt32 left = words.users - 1;
+    words.users = left;
+    return left;
+}
+
+/// As `removeUser:`, and the block was just used.
++ (UInt64)leave:(UInt64)place
+{
+    if ([Blocks removeUser:place] == 0) {
+        BlockWords *words = [BlockWords at:place];
+        UInt64 newer = words.newer;
+        UInt64 older = words.older;
+        BlockWords *before = [BlockWords at:newer];
+        before.older = older;
+        BlockWords *after = [BlockWords at:older];
+        after.newer = newer;
+        [Blocks putFirst:place];
+    }
+    return 0;
+}
+
++ (Block)take:(UInt64)number of:(UInt64)disk
+{
+    Lock lock = [Blocks lock];
+    UInt64 place = [lock hold:^{ return [Blocks find:number of:disk]; }];
+    if (place == 0) { [Disk stopFor:NONE_IS_FREE]; }
+    Block block = {.place = place};
+    [SleepLocks take:[block lock]];
+    BlockWords *words = [BlockWords at:place];
+    if (words.isRead == 0) {
+        [Disk move:place writing:NO];
+        words.isRead = 1;
+    }
+    return block;
+}
+
++ (void)write:(Block)block
+{
+    if (![SleepLocks has:[block lock]]) { [Disk stopFor:WRITTEN_BY_ANOTHER]; }
+    [Disk move:block.place writing:YES];
+}
+
++ (void)give:(Block)block
+{
+    if (![SleepLocks has:[block lock]]) { [Disk stopFor:GIVEN_BY_ANOTHER]; }
+    [SleepLocks give:[block lock]];
+    Lock lock = [Blocks lock];
+    UInt64 place = block.place;
+    [lock hold:^{ return [Blocks leave:place]; }];
+}
+
++ (void)keep:(Block)block
+{
+    Lock lock = [Blocks lock];
+    UInt64 place = block.place;
+    [lock hold:^{ return [Blocks addUser:place]; }];
+}
+
++ (void)release:(Block)block
+{
+    Lock lock = [Blocks lock];
+    UInt64 place = block.place;
+    [lock hold:^{ return [Blocks removeUser:place]; }];
+}
+
+@end

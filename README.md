@@ -13,6 +13,7 @@ the programs that run on it stay in C as they are.
 | [`wyve/Locks.wyv`](wyve/Locks.wyv): locks between processors, but for a few instructions in `kernel/lock.S` | `kernel/spinlock.c` |
 | [`wyve/SleepLocks.wyv`](wyve/SleepLocks.wyv): locks that a process sleeps for | `kernel/sleeplock.c` |
 | [`wyve/Pipes.wyv`](wyve/Pipes.wyv): pipes, but for the two files at their ends, which `kernel/wyve.c` makes | `kernel/pipe.c` |
+| [`wyve/Blocks.wyv`](wyve/Blocks.wyv): the blocks of the disk that are in memory | `kernel/bio.c` |
 
 **Kinds of addresses do not mix.** In C most of them are a `uint64`. Here a page of memory, an address of a process, a table, bytes of the kernel
 and a lock are each a struct with one number, which costs nothing, and passing one for another does not compile. A lock is held around the work,
