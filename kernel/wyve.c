@@ -412,7 +412,8 @@ piperead(struct pipe *pi, uint64 addr, int n)
 // wyve/Blocks.wyv
 _Static_assert(__builtin_offsetof(struct buf, dev) == 8 && __builtin_offsetof(struct buf, blockno) == 12 &&
                    __builtin_offsetof(struct buf, lock) == 16 && __builtin_offsetof(struct buf, refcnt) == 64 &&
-                   __builtin_offsetof(struct buf, prev) == 72 && __builtin_offsetof(struct buf, next) == 80, "struct buf");
+                   __builtin_offsetof(struct buf, prev) == 72 && __builtin_offsetof(struct buf, next) == 80 &&
+                   __builtin_offsetof(struct buf, data) == 88 && BSIZE == 1024, "struct buf");
 
 void Blocks_start(void);
 uint64 Blocks_take_of_(uint64, uint64);
@@ -501,4 +502,76 @@ void
 bunpin(struct buf *b)
 {
   Blocks_release_((uint64)b);
+}
+
+// wyve/Logs.wyv
+static struct {
+  struct spinlock lock;
+  uint64 start, disk, calls, writing, writes;
+  uint count;
+  uint number[LOGBLOCKS];
+} disklog;
+_Static_assert(__builtin_offsetof(typeof(disklog), start) == 24 && __builtin_offsetof(typeof(disklog), count) == 64, "disklog");
+_Static_assert(LOGBLOCKS == 30 && MAXOPBLOCKS == 10, "LOG_ROOM and MOST_OF_A_CALL");
+
+void Logs_startAt_of_(uint64, uint64);
+void Logs_beginCall(void);
+void Logs_endCall(void);
+void Logs_write_(uint64);
+void Logs_waitForDisk(void);
+
+uint64
+log_place(void)
+{
+  return (uint64)&disklog;
+}
+
+uint64
+log_name(void)
+{
+  return (uint64)"log";
+}
+
+void
+log_recovering(uint64 index, uint64 number)
+{
+  printk("recovering tail %d dst %d\n", (int)index, (int)number);
+}
+
+void
+log_panic(uint64 reason)
+{
+  static char *why[] = {"log.committing", "too big a transaction", "log_write outside of trans", "the log on the disk is broken"};
+  panic(why[reason]);
+}
+
+void
+initlog(int dev, struct superblock *sb)
+{
+  Logs_startAt_of_(sb->logstart, dev);
+}
+
+void
+begin_op(void)
+{
+  Logs_beginCall();
+}
+
+void
+end_op(void)
+{
+  Logs_endCall();
+}
+
+void
+log_write(struct buf *b)
+{
+  Logs_write_((uint64)b);
+}
+
+uint64
+sys_sync(void)
+{
+  Logs_waitForDisk();
+  return 0;
 }

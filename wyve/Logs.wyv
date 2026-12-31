@@ -1,0 +1,305 @@
+// The log: what a system call writes to the disk is there as a whole or not at all, also if the machine stops in the middle. In place of
+// xv6's `log.c`.
+//
+// Blocks that change stay in memory first. When no system call is at work any more, they are written to the log, which is a part of the disk.
+// Then its first block, the header, is written, which says which blocks they are: from that moment on they count. Only then they go to their
+// own places, and the header is emptied. If the machine stops before that, the next start does it again from the log.
+#import "Blocks.wyv"
+#import "Locks.wyv"
+#import "Processes.wyv"
+
+@interface LogMemory : CLibrary
+/// Where xv6 has what it knows of the log: `LogWords`
+@symbol("log_place")
++ (UInt64)place;
+@symbol("log_name")
++ (UInt64)name;
+/// Prints that block `index` of the log goes to `number` again.
+@symbol("log_recovering")
++ (void)sayBlock:(UInt64)index goesTo:(UInt64)number;
+@symbol("log_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 ENDED_WHILE_WRITING = 0;
+const UInt64 TOO_MANY_BLOCKS = 1;
+const UInt64 WRITTEN_BY_NO_CALL = 2;
+const UInt64 HEADER_IS_BROKEN = 3;
+
+/// How many blocks the log has room for, and how many of them one system call may change
+const UInt64 LOG_ROOM = 30;
+const UInt64 MOST_OF_A_CALL = 10;
+
+@interface LogWords : Device
+@offset(24)
+@property UInt64 start;         // the block of the disk that has the header
+@property UInt64 disk;
+@property UInt64 calls;         // how many system calls are at work
+@property UInt64 isWriting;
+@property UInt64 writes;        // how often it was written
+@end
+
+@interface HeaderCount : Device
+@property UInt32 value;
+@end
+
+/// Which blocks are in the log. It looks the same in memory and on the disk: how many there are, and the number of each.
+@interface Header : Struct
+@property (readonly) UInt64 place;
+- (UInt64)blockCount;
+- (void)setBlockCount:(UInt64)count;
+- (UInt64)numberAt:(UInt64)index;
+- (void)setNumber:(UInt64)number at:(UInt64)index;
+- (void)copyFrom:(Header)other;
+@end
+
+/// The log, by where xv6 has what it knows of it. There is one.
+@interface DiskLog : Struct
+@property (readonly) UInt64 place;
++ (DiskLog)only;
+- (Lock)lock;
+/// What is in it now, in memory
+- (Header)header;
+/// The block of the disk that has the bytes of the `index`th
+- (Block)takeBlock:(UInt64)index;
+@end
+
+@interface Logs
+/// Finds the log on the disk, and does what was left to do.
++ (void)startAt:(UInt64)start of:(UInt64)disk;
+/// Every system call that writes to the disk is between these two.
++ (void)beginCall;
++ (void)endCall;
+/// In place of `[Blocks write:]`: the block goes to the disk with all others of the call. Only for who has it.
++ (void)write:(Block)block;
+/// Waits until what was written before is on the disk.
++ (void)waitForDisk;
+@end
+
+@implementation Header
+
+- (UInt64)blockCount
+{
+    HeaderCount *word = [HeaderCount at:self.place];
+    return word.value;
+}
+
+- (void)setBlockCount:(UInt64)count
+{
+    HeaderCount *word = [HeaderCount at:self.place];
+    word.value = (UInt32)count;
+}
+
+- (UInt64)numberAt:(UInt64)index
+{
+    HeaderCount *word = [HeaderCount at:self.place + 4 + 4 * index];
+    return word.value;
+}
+
+- (void)setNumber:(UInt64)number at:(UInt64)index
+{
+    HeaderCount *word = [HeaderCount at:self.place + 4 + 4 * index];
+    word.value = (UInt32)number;
+}
+
+- (void)copyFrom:(Header)other
+{
+    UInt64 count = [other blockCount];
+    if (count > LOG_ROOM) { [LogMemory stopFor:HEADER_IS_BROKEN]; }
+    [self setBlockCount:count];
+    for (UInt64 i = 0; i < count; i++) { [self setNumber:[other numberAt:i] at:i]; }
+}
+
+@end
+
+@implementation DiskLog
+
++ (DiskLog)only { return (DiskLog){.place = [LogMemory place]}; }
+
+- (Lock)lock { return (Lock){.place = self.place}; }
+
+- (Header)header { return (Header){.place = self.place + 64}; }
+
+- (Block)takeBlock:(UInt64)index
+{
+    LogWords *words = [LogWords at:self.place];
+    return [Blocks take:words.start + 1 + index of:words.disk];
+}
+
+@end
+
+@implementation Logs
+
+/// Writes the header in memory to the disk. With that the blocks in the log count, or, if it is empty, do not any more.
++ (void)writeHeader
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    Block block = [Blocks take:words.start of:words.disk];
+    Header there = {.place = [block bytes].place};
+    [there copyFrom:[log header]];
+    [Blocks write:block];
+    [Blocks give:block];
+}
+
+/// Copies the blocks that changed from memory to the log.
++ (void)fill
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    Header header = [log header];
+    for (UInt64 i = 0; i < [header blockCount]; i++) {
+        Block to = [log takeBlock:i];
+        Block from = [Blocks take:[header numberAt:i] of:words.disk];
+        [[to bytes] copy:BLOCK from:[from bytes]];
+        [Blocks write:to];
+        [Blocks give:from];
+        [Blocks give:to];
+    }
+}
+
+/// Copies them from the log to their own places. `again`: after a start, when no block is kept in memory for it.
++ (void)empty:(BOOL)again
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    Header header = [log header];
+    for (UInt64 i = 0; i < [header blockCount]; i++) {
+        UInt64 number = [header numberAt:i];
+        if (again) { [LogMemory sayBlock:i goesTo:number]; }
+        Block from = [log takeBlock:i];
+        Block to = [Blocks take:number of:words.disk];
+        [[to bytes] copy:BLOCK from:[from bytes]];
+        [Blocks write:to];
+        if (!again) { [Blocks release:to]; }
+        [Blocks give:from];
+        [Blocks give:to];
+    }
+    [header setBlockCount:0];
+    [Logs writeHeader];
+}
+
++ (void)startAt:(UInt64)start of:(UInt64)disk
+{
+    DiskLog log = [DiskLog only];
+    [Locks start:[log lock] named:[LogMemory name]];
+    LogWords *words = [LogWords at:log.place];
+    words.start = start;
+    words.disk = disk;
+    Block block = [Blocks take:start of:disk];
+    Header there = {.place = [block bytes].place};
+    [[log header] copyFrom:there];
+    [Blocks give:block];
+    [Logs empty:YES];
+}
+
+/// 1 if one call more is at work now, and 0 if it has to wait, for which the process is ready then. Only for who has the lock, as those below
+/// that return a number.
++ (UInt64)addCall
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    UInt64 calls = words.calls;
+    // each call that is at work may still need its whole room
+    if (words.isWriting != 0 || [[log header] blockCount] + (calls + 1) * MOST_OF_A_CALL > LOG_ROOM) {
+        [Process prepareToWaitFor:log.place];
+        return 0;
+    }
+    words.calls = calls + 1;
+    return 1;
+}
+
+/// 1 if that was the last one at work: then the log is to be written, and no other call begins before `finish`.
++ (UInt64)removeCall
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    if (words.isWriting != 0) { [LogMemory stopFor:ENDED_WHILE_WRITING]; }
+    UInt64 left = words.calls - 1;
+    words.calls = left;
+    if (left == 0) {
+        words.isWriting = 1;
+        return 1;
+    }
+    [Process wakeAllFor:log.place];         // there may be room for another one now
+    return 0;
+}
+
++ (UInt64)finish
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    words.isWriting = 0;
+    words.writes = words.writes + 1;
+    [Process wakeAllFor:log.place];
+    return 0;
+}
+
++ (UInt64)note:(Block)block
+{
+    DiskLog log = [DiskLog only];
+    Header header = [log header];
+    LogWords *words = [LogWords at:log.place];
+    UInt64 count = [header blockCount];
+    if (count >= LOG_ROOM) { [LogMemory stopFor:TOO_MANY_BLOCKS]; }
+    if (words.calls < 1) { [LogMemory stopFor:WRITTEN_BY_NO_CALL]; }
+    UInt64 number = [block number];
+    for (UInt64 i = 0; i < count; i++) {
+        if ([header numberAt:i] == number) { return 0; }        // it goes to the disk once, as it is at the end
+    }
+    [header setNumber:number at:count];
+    [header setBlockCount:count + 1];
+    [Blocks keep:block];
+    return 0;
+}
+
+/// Which write has everything that was written until now, or 0 if there is nothing to wait for.
++ (UInt64)nextWrite
+{
+    LogWords *words = [LogWords at:[DiskLog only].place];
+    return words.isWriting != 0 || words.calls > 0 ? words.writes + 1 : 0;
+}
+
+/// 1 if it has happened, and 0 if the process is ready to wait for it.
++ (UInt64)hasWritten:(UInt64)write
+{
+    DiskLog log = [DiskLog only];
+    LogWords *words = [LogWords at:log.place];
+    if (words.writes >= write) { return 1; }
+    [Process prepareToWaitFor:log.place];
+    return 0;
+}
+
++ (void)beginCall
+{
+    Lock lock = [[DiskLog only] lock];
+    while ([lock hold:^{ return [Logs addCall]; }] == 0) { [Process sleep]; }
+}
+
++ (void)endCall
+{
+    Lock lock = [[DiskLog only] lock];
+    if ([lock hold:^{ return [Logs removeCall]; }] == 0) { return; }
+    // nobody else is in the log now, and who has a lock may not sleep, as the disk makes this do
+    if ([[[DiskLog only] header] blockCount] > 0) {
+        [Logs fill];
+        [Logs writeHeader];
+        [Logs empty:NO];
+    }
+    [lock hold:^{ return [Logs finish]; }];
+}
+
++ (void)write:(Block)block
+{
+    Lock lock = [[DiskLog only] lock];
+    [lock hold:^{ return [Logs note:block]; }];
+}
+
++ (void)waitForDisk
+{
+    Lock lock = [[DiskLog only] lock];
+    UInt64 write = [lock hold:^{ return [Logs nextWrite]; }];
+    while ([lock hold:^{ return [Logs hasWritten:write]; }] == 0) { [Process sleep]; }
+}
+
+@end
