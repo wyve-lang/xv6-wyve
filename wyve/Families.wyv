@@ -1,4 +1,7 @@
 // How processes begin and end: one makes another, waits until that ends, and gets its result. In place of a part of xv6's `proc.c`.
+#import "Files.wyv"
+#import "Folders.wyv"
+#import "Inodes.wyv"
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "Processes.wyv"
@@ -13,14 +16,6 @@
 /// Where a new process begins, in the kernel
 @symbol("family_begin")
 + (UInt64)begin;
-/// The folder that the first process is in
-@symbol("family_root")
-+ (void)giveRootTo:(UInt64)process;
-/// The files that are open, the folder and the name of one process, for another one as well
-@symbol("family_share")
-+ (void)shareFilesOf:(UInt64)process with:(UInt64)other;
-@symbol("family_leave")
-+ (void)leaveFilesOf:(UInt64)process;
 @symbol("family_panic")
 + (void)stopFor:(UInt64)reason;
 @end
@@ -225,7 +220,7 @@ const UInt64 ALL_RUN = 1 << 41;
     UInt64 place = process.place;
     FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
     words.first = place;
-    [FamilyMemory giveRootTo:place];
+    [Folders setCurrent:[Inodes find:FIRST_FOLDER of:FIRST_DISK] of:process];
     [[process lock] hold:^{ return [Families letRun:place]; }];
 }
 
@@ -274,7 +269,7 @@ const UInt64 ALL_RUN = 1 << 41;
     [registers copy:FRAME_BYTES from:(Bytes){.place = mine.frame}];
     Word *answer = [Word at:its.frame + 112];
     answer.value = 0;
-    [FamilyMemory shareFilesOf:me.place with:child.place];
+    [Files shareAllOf:me with:child];
 
     UInt64 number = [child number];         // it may have ended as soon as it runs
     UInt64 place = child.place;
@@ -305,7 +300,7 @@ const UInt64 ALL_RUN = 1 << 41;
     Process me = [Process running];
     FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
     if (me.place == words.first) { [FamilyMemory stopFor:FIRST_ENDS]; }
-    [FamilyMemory leaveFilesOf:me.place];
+    [Files leaveAllOf:me];
 
     // These two locks are not one inside of the other, so `hold:` does not do. The parent is woken before this one has ended, and must not
     // look until it has: it needs the lock of the families for that. And this one may only be cleared away when it is off its stack, for

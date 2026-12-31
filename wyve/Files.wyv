@@ -1,0 +1,260 @@
+// Open files: what a process reads from and writes to by a small number, which is a file of the disk, a pipe or a device. In place of
+// xv6's `file.c`.
+#import "Folders.wyv"
+#import "Inodes.wyv"
+#import "Locks.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+#import "Pipes.wyv"
+#import "Processes.wyv"
+#import "Tables.wyv"
+
+@interface FileMemory : CLibrary
+/// The lock of the table, and the files after it
+@symbol("file_table")
++ (UInt64)table;
+@symbol("file_name")
++ (UInt64)name;
+/// The devices are in C. These are -1 if there is none with that number.
+@symbol("device_read")
++ (Int64)readDevice:(UInt64)device to:(UInt64)address count:(Int64)count;
+@symbol("device_write")
++ (Int64)writeDevice:(UInt64)device from:(UInt64)address count:(Int64)count;
+@symbol("file_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 SHARES_A_CLOSED_FILE = 0;
+const UInt64 CLOSES_A_CLOSED_FILE = 1;
+const UInt64 USES_A_CLOSED_FILE = 2;
+
+const UInt64 MOST_FILES = 100;
+const UInt64 FILE_BYTES = 40;
+
+/// How many bytes are written in one call of the log, which may change 10 blocks: the record, the block with more numbers, 2 for a start in
+/// the middle of a block, and for each block one of the map
+const UInt64 MOST_AT_ONCE = (10 - 1 - 1 - 2) / 2 * 1024;
+
+const UInt32 IS_CLOSED = 0;
+const UInt32 IS_PIPE = 1;
+const UInt32 IS_ON_DISK = 2;
+const UInt32 IS_DEVICE = 3;
+
+/// How many files a process can have open, and where their places are in xv6's `struct proc`
+const UInt64 MOST_OPEN = 16;
+const UInt64 OPEN_FILES = 208;
+
+/// Only this side knows what is in one. All but `users` stays as it is while the file is open, but for `position`, which is for who has
+/// the inode.
+@interface FileWords : Device
+@property UInt32 kind;
+@property UInt32 users;         // only for who has the lock of the table
+@property UInt32 mayRead;
+@property UInt32 mayWrite;
+@property UInt64 what;          // the pipe, or the inode, which a device has as well
+@property UInt64 position;
+@property UInt64 device;
+@end
+
+/// An open file, by where it is in the table.
+@interface File : Struct
+@property (readonly) UInt64 place;
+- (BOOL)isThere;
+@end
+
+@interface Files
++ (void)start;
+/// One that nobody uses, or one that is not there.
++ (File)take;
++ (void)share:(File)file;
++ (void)close:(File)file;
+/// How many bytes, or -1. The address is one of the process that is running.
++ (Int64)read:(File)file to:(UInt64)address count:(Int64)count;
++ (Int64)write:(File)file from:(UInt64)address count:(Int64)count;
+
+/// The file that the process has by that number, or one that is not there.
++ (File)of:(Process)process at:(UInt64)number;
++ (void)set:(File)file of:(Process)process at:(UInt64)number;
+/// Gives it the first number that is free, which this returns, or `MOST_OPEN` if there is none.
++ (UInt64)add:(File)file to:(Process)process;
+/// The files, the folder and the name of one process for another one as well
++ (void)shareAllOf:(Process)process with:(Process)other;
++ (void)leaveAllOf:(Process)process;
+@end
+
+@implementation File
+
+- (BOOL)isThere { return self.place != 0; }
+
+@end
+
+@implementation Files
+
++ (Lock)lock { return (Lock){.place = [FileMemory table]}; }
+
++ (void)start { [Locks start:[Files lock] named:[FileMemory name]]; }
+
+/// Only for who has the lock of the table, as the next two.
++ (UInt64)claim
+{
+    for (UInt64 i = 0; i < MOST_FILES; i++) {
+        UInt64 place = [FileMemory table] + 24 + i * FILE_BYTES;
+        FileWords *words = [FileWords at:place];
+        if (words.users == 0) {
+            words.users = 1;
+            return place;
+        }
+    }
+    return 0;
+}
+
++ (UInt64)addUser:(UInt64)place
+{
+    FileWords *words = [FileWords at:place];
+    if (words.users < 1) { [FileMemory stopFor:SHARES_A_CLOSED_FILE]; }
+    words.users = words.users + 1;
+    return 0;
+}
+
+/// How many are left. With the last one the place is free.
++ (UInt64)removeUser:(UInt64)place
+{
+    FileWords *words = [FileWords at:place];
+    if (words.users < 1) { [FileMemory stopFor:CLOSES_A_CLOSED_FILE]; }
+    UInt32 left = words.users - 1;
+    if (left == 0) { words.kind = IS_CLOSED; }
+    words.users = left;
+    return left;
+}
+
++ (File)take
+{
+    Lock table = [Files lock];
+    return (File){.place = [table hold:^{ return [Files claim]; }]};
+}
+
++ (void)share:(File)file
+{
+    Lock table = [Files lock];
+    UInt64 place = file.place;
+    [table hold:^{ return [Files addUser:place]; }];
+}
+
++ (void)close:(File)file
+{
+    // before it is given back, as it may be another one right after
+    UInt64 place = file.place;
+    FileWords *words = [FileWords at:place];
+    UInt32 kind = words.kind;
+    UInt64 what = words.what;
+    BOOL mayWrite = words.mayWrite != 0;
+    Lock table = [Files lock];
+    if ([table hold:^{ return [Files removeUser:place]; }] != 0) { return; }
+    if (kind == IS_PIPE) {
+        [Pipes close:(Pipe){.place = what} writing:mayWrite];
+    } else if (kind == IS_ON_DISK || kind == IS_DEVICE) {
+        [Logs beginCall];
+        [Inodes leave:(Inode){.place = what}];
+        [Logs endCall];
+    }
+}
+
++ (Int64)read:(File)file to:(UInt64)address count:(Int64)count
+{
+    FileWords *words = [FileWords at:file.place];
+    if (words.mayRead == 0 || count < 0) { return -1; }
+    UInt32 kind = words.kind;
+    if (kind == IS_PIPE) { return [Pipes read:(Pipe){.place = words.what} to:(Address){.value = address} count:count]; }
+    if (kind == IS_DEVICE) { return [FileMemory readDevice:words.device to:address count:count]; }
+    if (kind != IS_ON_DISK) { [FileMemory stopFor:USES_A_CLOSED_FILE]; }
+    Inode inode = {.place = words.what};
+    Buffer buffer = {.isOfProcess = YES, .place = address};
+    [Inodes take:inode];
+    UInt64 position = words.position;
+    Int64 done = [Inodes read:inode to:buffer from:position count:(UInt64)count];
+    if (done > 0) { words.position = position + (UInt64)done; }
+    [Inodes give:inode];
+    return done;
+}
+
++ (Int64)write:(File)file from:(UInt64)address count:(Int64)count
+{
+    FileWords *words = [FileWords at:file.place];
+    if (words.mayWrite == 0 || count < 0) { return -1; }
+    UInt32 kind = words.kind;
+    if (kind == IS_PIPE) { return [Pipes write:(Pipe){.place = words.what} from:(Address){.value = address} count:count]; }
+    if (kind == IS_DEVICE) { return [FileMemory writeDevice:words.device from:address count:count]; }
+    if (kind != IS_ON_DISK) { [FileMemory stopFor:USES_A_CLOSED_FILE]; }
+    Inode inode = {.place = words.what};
+    UInt64 all = (UInt64)count;
+    UInt64 done = 0;
+    while (done < all) {
+        UInt64 part = all - done < MOST_AT_ONCE ? all - done : MOST_AT_ONCE;
+        Address start = {.value = address};
+        if (![start hasAfter:done]) { return -1; }
+        Buffer buffer = {.isOfProcess = YES, .place = address + done};
+        [Logs beginCall];
+        [Inodes take:inode];
+        UInt64 position = words.position;
+        Int64 went = [Inodes write:inode from:buffer at:position count:part];
+        if (went > 0) { words.position = position + (UInt64)went; }
+        [Inodes give:inode];
+        [Logs endCall];
+        if (went != (Int64)part) { return -1; }
+        done += part;
+    }
+    return count;
+}
+
++ (File)of:(Process)process at:(UInt64)number
+{
+    if (number >= MOST_OPEN) { return (File){.place = 0}; }
+    Word *word = [Word at:process.place + OPEN_FILES + 8 * number];
+    return (File){.place = word.value};
+}
+
++ (void)set:(File)file of:(Process)process at:(UInt64)number
+{
+    Word *word = [Word at:process.place + OPEN_FILES + 8 * number];
+    word.value = file.place;
+}
+
++ (UInt64)add:(File)file to:(Process)process
+{
+    for (UInt64 i = 0; i < MOST_OPEN; i++) {
+        if (![[Files of:process at:i] isThere]) {
+            [Files set:file of:process at:i];
+            return i;
+        }
+    }
+    return MOST_OPEN;
+}
+
++ (void)shareAllOf:(Process)process with:(Process)other
+{
+    for (UInt64 i = 0; i < MOST_OPEN; i++) {
+        File file = [Files of:process at:i];
+        if (![file isThere]) { continue; }
+        [Files share:file];
+        [Files set:file of:other at:i];
+    }
+    [Folders setCurrent:[Inodes share:[Folders currentOf:process]] of:other];
+    Bytes name = {.place = process.place + PROCESS_NAME};
+    [(Bytes){.place = other.place + PROCESS_NAME} copy:16 from:name];
+}
+
++ (void)leaveAllOf:(Process)process
+{
+    for (UInt64 i = 0; i < MOST_OPEN; i++) {
+        File file = [Files of:process at:i];
+        if (![file isThere]) { continue; }
+        [Files close:file];
+        [Files set:(File){.place = 0} of:process at:i];
+    }
+    [Logs beginCall];
+    [Inodes leave:[Folders currentOf:process]];
+    [Logs endCall];
+    [Folders setCurrent:(Inode){.place = 0} of:process];
+}
+
+@end

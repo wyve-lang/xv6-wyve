@@ -4,7 +4,7 @@
 [Wyve](https://github.com/wyve-lang/wyve), one file at a time. After each file it still has to pass xv6's own tests, `usertests`, and
 the programs that run on it stay in C as they are.
 
-**Most of the kernel is still C.**
+What is still C: the way into the kernel for system calls and interrupts, the start of a program, and the devices.
 
 | In Wyve | In place of |
 |---|---|
@@ -12,7 +12,7 @@ the programs that run on it stay in C as they are.
 | [`wyve/Tables.wyv`](wyve/Tables.wyv): page tables, and what is copied from and to a process | `kernel/vm.c` |
 | [`wyve/Locks.wyv`](wyve/Locks.wyv): locks between processors, but for a few instructions in `kernel/lock.S` | `kernel/spinlock.c` |
 | [`wyve/SleepLocks.wyv`](wyve/SleepLocks.wyv): locks that a process sleeps for | `kernel/sleeplock.c` |
-| [`wyve/Pipes.wyv`](wyve/Pipes.wyv): pipes, but for the two files at their ends, which `kernel/wyve.c` makes | `kernel/pipe.c` |
+| [`wyve/Pipes.wyv`](wyve/Pipes.wyv): pipes | `kernel/pipe.c` |
 | [`wyve/Blocks.wyv`](wyve/Blocks.wyv): the blocks of the disk that are in memory | `kernel/bio.c` |
 | [`wyve/Logs.wyv`](wyve/Logs.wyv): the log, so that a write is on the disk as a whole or not at all | `kernel/log.c` |
 | [`wyve/Processes.wyv`](wyve/Processes.wyv): how a process waits, is woken, gives others a turn and is asked to end | a part of `kernel/proc.c` |
@@ -21,6 +21,8 @@ the programs that run on it stay in C as they are.
 | [`wyve/Space.wyv`](wyve/Space.wyv): which blocks of the disk are free | a part of `kernel/fs.c` |
 | [`wyve/Inodes.wyv`](wyve/Inodes.wyv): files without their names, and what is in them | another part of it |
 | [`wyve/Folders.wyv`](wyve/Folders.wyv): folders and paths | the rest of it |
+| [`wyve/Files.wyv`](wyve/Files.wyv): open files | `kernel/file.c` |
+| [`wyve/Calls.wyv`](wyve/Calls.wyv): the system calls for files, folders and pipes, and `exec` | `kernel/sysfile.c` |
 
 **Kinds of addresses do not mix.** In C most of them are a `uint64`. Here a page of memory, an address of a process, a table, bytes of the kernel
 and a lock are each a struct with one number, which costs nothing, and passing one for another does not compile. A lock is held around the work,

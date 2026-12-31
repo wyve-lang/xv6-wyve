@@ -1,0 +1,500 @@
+// The system calls for files, folders and pipes, and `exec`: they look at what a process asks for, as nothing of it can be trusted. In place
+// of xv6's `sysfile.c`.
+#import "Files.wyv"
+#import "Folders.wyv"
+#import "Inodes.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+#import "Pipes.wyv"
+#import "Processes.wyv"
+#import "Tables.wyv"
+
+@interface CallMemory : CLibrary
+/// Puts the program at a path in place of the one that is running. How many arguments it has, or -1.
+@symbol("call_exec")
++ (Int64)run:(UInt64)path with:(UInt64)arguments;
+@symbol("call_pipe_name")
++ (UInt64)pipeName;
+@symbol("call_panic")
++ (void)stopForNoLinks;
+@end
+
+/// Kinds of a record next to `FOLDER`, as xv6's `T_FILE` and `T_DEVICE`
+const UInt64 ON_DISK = 2;
+const UInt64 DEVICE = 3;
+
+const UInt64 MOST_DEVICES = 10;
+const UInt64 MOST_LINKS = 32767;
+const UInt64 DOT = 46;
+
+/// What `open` is asked for, by bits
+const UInt64 ONLY_WRITE = 1;
+const UInt64 READ_AND_WRITE = 2;
+const UInt64 MAKE = 0x200;
+const UInt64 CUT = 0x400;
+
+/// Where the arguments of a call are among the registers of a process
+const UInt64 ARGUMENTS = 112;
+
+/// The page with the registers of a process has room behind them that only the kernel sees, and only for this process. What a call has to put
+/// somewhere for a moment goes there:
+const UInt64 ROOM_FOR_CALLS = 1024;
+const UInt64 PATH = 128;
+const UInt64 FIRST_PATH = 0;
+const UInt64 SECOND_PATH = 128;
+const UInt64 PROGRAM_ARGUMENTS = 256;       // `MOST_ARGUMENTS` places of texts
+const UInt64 MOST_ARGUMENTS = 32;
+const UInt64 FEW_BYTES = 512;
+
+@interface Calls
+/// Each is what the program gets back, and -1 if something was wrong.
++ (Int64)dup;
++ (Int64)read;
++ (Int64)write;
++ (Int64)close;
++ (Int64)fstat;
++ (Int64)link;
++ (Int64)unlink;
++ (Int64)open;
++ (Int64)mkdir;
++ (Int64)mknod;
++ (Int64)chdir;
++ (Int64)exec;
++ (Int64)pipe;
+@end
+
+@implementation Calls
+
++ (Bytes)roomAt:(UInt64)offset
+{
+    ProcessOwnWords *words = [ProcessOwnWords at:[Process running].place];
+    return (Bytes){.place = words.frame + ROOM_FOR_CALLS + offset};
+}
+
+/// All 64 bits of an argument: an address
++ (UInt64)argument:(UInt64)index
+{
+    ProcessOwnWords *words = [ProcessOwnWords at:[Process running].place];
+    Word *word = [Word at:words.frame + ARGUMENTS + 8 * index];
+    return word.value;
+}
+
+/// Only the 32 that an `int` has, with its sign
++ (Int64)number:(UInt64)index
+{
+    UInt64 bits = [Calls argument:index] & 0xffffffff;
+    return bits < 0x80000000 ? (Int64)bits : (Int64)bits - 0x100000000;
+}
+
+/// Copies a path to the room. `NO` if it is too long, or not all there.
++ (BOOL)path:(UInt64)index to:(Bytes)room
+{
+    Process me = [Process running];
+    return [Tables textFrom:(Address){.value = [Calls argument:index]} in:[me table] size:[me size] to:room count:PATH];
+}
+
+/// The open file that the first argument is the number of
++ (File)file
+{
+    Int64 number = [Calls number:0];
+    if (number < 0) { return (File){.place = 0}; }
+    return [Files of:[Process running] at:(UInt64)number];
+}
+
++ (Int64)dup
+{
+    File file = [Calls file];
+    if (![file isThere]) { return -1; }
+    UInt64 number = [Files add:file to:[Process running]];
+    if (number == MOST_OPEN) { return -1; }
+    [Files share:file];
+    return (Int64)number;
+}
+
++ (Int64)read
+{
+    File file = [Calls file];
+    if (![file isThere]) { return -1; }
+    return [Files read:file to:[Calls argument:1] count:[Calls number:2]];
+}
+
++ (Int64)write
+{
+    File file = [Calls file];
+    if (![file isThere]) { return -1; }
+    return [Files write:file from:[Calls argument:1] count:[Calls number:2]];
+}
+
++ (Int64)close
+{
+    File file = [Calls file];
+    if (![file isThere]) { return -1; }
+    [Files set:(File){.place = 0} of:[Process running] at:(UInt64)[Calls number:0]];
+    [Files close:file];
+    return 0;
+}
+
+/// xv6's `struct stat`: the disk, the number, the kind and the links with 16 bits each, and the size with 64
++ (Int64)fstat
+{
+    File file = [Calls file];
+    if (![file isThere]) { return -1; }
+    FileWords *words = [FileWords at:file.place];
+    if (words.kind != IS_ON_DISK && words.kind != IS_DEVICE) { return -1; }
+    Bytes stat = [Calls roomAt:FEW_BYTES];
+    [stat clear:24];
+    Inode inode = {.place = words.what};
+    [Inodes take:inode];
+    Record record = [inode record];
+    [stat setNumber:[inode disk] at:0];
+    [stat setNumber:[inode number] at:4];
+    [stat setHalf:[record kind] at:8];
+    [stat setHalf:[record links] at:10];
+    [stat setNumber:[record size] at:16];
+    [Inodes give:inode];
+    Process me = [Process running];
+    BOOL went = [Tables to:(Address){.value = [Calls argument:1]} in:[me table] size:[me size] from:stat count:24];
+    return went ? 0 : -1;
+}
+
+/// Puts the inode into the folder of the path, under the last name of it.
++ (BOOL)name:(Inode)inode at:(UInt64)path
+{
+    Inode folder = [Folders parentOf:path];
+    if (![folder isThere]) { return NO; }
+    [Inodes take:folder];
+    // a folder that was removed meanwhile would take the inode with it
+    BOOL went = [[folder record] links] != 0 && [folder disk] == [inode disk];
+    if (went) { went = [Folders add:[inode number] as:[Folders lastNameOf:path] to:folder]; }
+    [Inodes giveAndLeave:folder];
+    return went;
+}
+
++ (Int64)linkFrom:(UInt64)old to:(UInt64)new
+{
+    Inode inode = [Folders at:old];
+    if (![inode isThere]) { return -1; }
+    [Inodes take:inode];
+    Record record = [inode record];
+    UInt64 links = [record links];
+    if ([record kind] == FOLDER || links >= MOST_LINKS) {
+        [Inodes giveAndLeave:inode];
+        return -1;
+    }
+    [record setLinks:links + 1];
+    [Inodes writeRecord:inode];
+    [Inodes give:inode];
+    if ([Calls name:inode at:new]) {
+        [Inodes leave:inode];
+        return 0;
+    }
+    [Inodes take:inode];
+    [record setLinks:[record links] - 1];
+    [Inodes writeRecord:inode];
+    [Inodes giveAndLeave:inode];
+    return -1;
+}
+
++ (Int64)link
+{
+    Bytes old = [Calls roomAt:FIRST_PATH];
+    Bytes new = [Calls roomAt:SECOND_PATH];
+    if (![Calls path:0 to:old] || ![Calls path:1 to:new]) { return -1; }
+    return [Logs call:^{ return [Calls linkFrom:old.place to:new.place]; }];
+}
+
+/// Only for who has the folder.
++ (Int64)remove:(Name)name from:(Inode)folder
+{
+    if ([name isDots]) { return -1; }
+    UInt64 found = [Folders find:name in:folder];
+    if (found == 0) { return -1; }
+    Inode inode = [Inodes find:found & 65535 of:[folder disk]];
+    [Inodes take:inode];
+    Record record = [inode record];
+    UInt64 links = [record links];
+    if (links < 1) { [CallMemory stopForNoLinks]; }
+    BOOL isFolder = [record kind] == FOLDER;
+    if (isFolder && ![Folders isEmpty:inode]) {
+        [Inodes giveAndLeave:inode];
+        return -1;
+    }
+    [Folders clear:found >> 16 in:folder];
+    if (isFolder) {
+        // it had the folder as `..`
+        Record above = [folder record];
+        [above setLinks:[above links] - 1];
+        [Inodes writeRecord:folder];
+    }
+    [record setLinks:links - 1];
+    [Inodes writeRecord:inode];
+    [Inodes giveAndLeave:inode];
+    return 0;
+}
+
++ (Int64)removeAt:(UInt64)path
+{
+    Inode folder = [Folders parentOf:path];
+    if (![folder isThere]) { return -1; }
+    [Inodes take:folder];
+    Int64 result = [Calls remove:[Folders lastNameOf:path] from:folder];
+    [Inodes giveAndLeave:folder];
+    return result;
+}
+
++ (Int64)unlink
+{
+    Bytes path = [Calls roomAt:FIRST_PATH];
+    if (![Calls path:0 to:path]) { return -1; }
+    return [Logs call:^{ return [Calls removeAt:path.place]; }];
+}
+
+/// Fills a new inode, and puts it into the folder. Only for who has both.
++ (BOOL)finish:(Inode)inode as:(Name)name in:(Inode)folder kind:(UInt64)kind device:(UInt64)device second:(UInt64)second
+{
+    Record record = [inode record];
+    [record setDevice:device second:second];
+    [record setLinks:1];
+    [Inodes writeRecord:inode];
+    if (kind == FOLDER) {
+        Bytes dots = [Calls roomAt:FEW_BYTES];
+        [dots setByte:DOT at:0];
+        [dots setByte:DOT at:1];
+        // no link more for `.`, or it would never be free
+        if (![Folders add:[inode number] as:(Name){.place = dots.place, .length = 1} to:inode]) { return NO; }
+        if (![Folders add:[folder number] as:(Name){.place = dots.place, .length = 2} to:inode]) { return NO; }
+    }
+    if (![Folders add:[inode number] as:name to:folder]) { return NO; }
+    if (kind == FOLDER) {
+        Record above = [folder record];
+        [above setLinks:[above links] + 1];
+        [Inodes writeRecord:folder];
+    }
+    return YES;
+}
+
+/// What is new at the path, or the file that is there if a file is wanted. Who gets it has it, and has to give it back.
++ (Inode)makeAt:(UInt64)path kind:(UInt64)kind device:(UInt64)device second:(UInt64)second
+{
+    Inode none = {.place = 0};
+    Inode folder = [Folders parentOf:path];
+    if (![folder isThere]) { return none; }
+    [Inodes take:folder];
+    UInt64 links = [[folder record] links];
+    if (links == 0 || (kind == FOLDER && links >= MOST_LINKS)) {
+        [Inodes giveAndLeave:folder];
+        return none;
+    }
+    Name name = [Folders lastNameOf:path];
+    UInt64 found = [Folders find:name in:folder];
+    if (found != 0) {
+        Inode there = [Inodes find:found & 65535 of:[folder disk]];
+        [Inodes giveAndLeave:folder];
+        [Inodes take:there];
+        UInt64 its = [[there record] kind];
+        if (kind == ON_DISK && (its == ON_DISK || its == DEVICE)) { return there; }
+        [Inodes giveAndLeave:there];
+        return none;
+    }
+    Inode inode = [Inodes makeKind:kind of:[folder disk]];
+    if (![inode isThere]) {
+        [Inodes giveAndLeave:folder];
+        return none;
+    }
+    [Inodes take:inode];
+    BOOL went = [Calls finish:inode as:name in:folder kind:kind device:device second:second];
+    if (!went) {
+        // without a link it is free as soon as it is left
+        [[inode record] setLinks:0];
+        [Inodes writeRecord:inode];
+        [Inodes giveAndLeave:inode];
+    }
+    [Inodes giveAndLeave:folder];
+    return went ? inode : none;
+}
+
+/// The number of a new open file for the inode, or -1. Only for who has the inode.
++ (Int64)openInode:(Inode)inode for:(UInt64)mode
+{
+    Record record = [inode record];
+    UInt64 kind = [record kind];
+    if (kind == DEVICE && [record device] >= MOST_DEVICES) { return -1; }
+    File file = [Files take];
+    if (![file isThere]) { return -1; }
+    UInt64 number = [Files add:file to:[Process running]];
+    if (number == MOST_OPEN) {
+        [Files close:file];
+        return -1;
+    }
+    FileWords *words = [FileWords at:file.place];
+    words.what = inode.place;
+    words.position = 0;
+    words.device = [record device];
+    words.mayRead = (mode & ONLY_WRITE) == 0 ? 1 : 0;
+    words.mayWrite = (mode & (ONLY_WRITE | READ_AND_WRITE)) != 0 ? 1 : 0;
+    words.kind = kind == DEVICE ? IS_DEVICE : IS_ON_DISK;
+    if ((mode & CUT) != 0 && kind == ON_DISK) { [Inodes empty:inode]; }
+    return (Int64)number;
+}
+
++ (Int64)openAt:(UInt64)path for:(UInt64)mode
+{
+    Inode inode = {.place = 0};
+    if ((mode & MAKE) != 0) {
+        inode = [Calls makeAt:path kind:ON_DISK device:0 second:0];
+        if (![inode isThere]) { return -1; }
+    } else {
+        inode = [Folders at:path];
+        if (![inode isThere]) { return -1; }
+        [Inodes take:inode];
+        if ([[inode record] kind] == FOLDER && mode != 0) {
+            [Inodes giveAndLeave:inode];
+            return -1;
+        }
+    }
+    Int64 number = [Calls openInode:inode for:mode];
+    if (number < 0) {
+        [Inodes giveAndLeave:inode];
+    } else {
+        [Inodes give:inode];                // the file has it from now on
+    }
+    return number;
+}
+
++ (Int64)open
+{
+    Bytes path = [Calls roomAt:FIRST_PATH];
+    UInt64 mode = [Calls argument:1] & 0xffffffff;
+    if (![Calls path:0 to:path]) { return -1; }
+    return [Logs call:^{ return [Calls openAt:path.place for:mode]; }];
+}
+
++ (Int64)onlyMakeAt:(UInt64)path kind:(UInt64)kind device:(UInt64)device second:(UInt64)second
+{
+    Inode inode = [Calls makeAt:path kind:kind device:device second:second];
+    if (![inode isThere]) { return -1; }
+    [Inodes giveAndLeave:inode];
+    return 0;
+}
+
++ (Int64)mkdir
+{
+    Bytes path = [Calls roomAt:FIRST_PATH];
+    if (![Calls path:0 to:path]) { return -1; }
+    return [Logs call:^{ return [Calls onlyMakeAt:path.place kind:FOLDER device:0 second:0]; }];
+}
+
++ (Int64)mknod
+{
+    Bytes path = [Calls roomAt:FIRST_PATH];
+    UInt64 device = [Calls argument:1] & 65535;
+    UInt64 second = [Calls argument:2] & 65535;
+    if (![Calls path:0 to:path]) { return -1; }
+    return [Logs call:^{ return [Calls onlyMakeAt:path.place kind:DEVICE device:device second:second]; }];
+}
+
++ (Int64)enter:(UInt64)path
+{
+    Inode inode = [Folders at:path];
+    if (![inode isThere]) { return -1; }
+    [Inodes take:inode];
+    BOOL isFolder = [[inode record] kind] == FOLDER;
+    [Inodes give:inode];
+    Process me = [Process running];
+    Inode before = [Folders currentOf:me];
+    [Inodes leave:isFolder ? before : inode];
+    if (!isFolder) { return -1; }
+    [Folders setCurrent:inode of:me];
+    return 0;
+}
+
++ (Int64)chdir
+{
+    Bytes path = [Calls roomAt:FIRST_PATH];
+    if (![Calls path:0 to:path]) { return -1; }
+    return [Logs call:^{ return [Calls enter:path.place]; }];
+}
+
+/// Copies the arguments for a new program to a page each. `NO` if one is not there, or there are too many or no pages.
++ (BOOL)takeArgumentsAt:(UInt64)list to:(Bytes)room
+{
+    Process me = [Process running];
+    Table table = [me table];
+    UInt64 size = [me size];
+    for (UInt64 i = 0; i < MOST_ARGUMENTS; i++) {
+        Address entry = {.value = list};
+        if (![entry hasAfter:8 * i] || size < 8 || [entry after:8 * i].value > size - 8) { return NO; }
+        Bytes text = [Calls roomAt:FEW_BYTES];
+        if (![Tables from:[entry after:8 * i] in:table size:size to:text count:8]) { return NO; }
+        Word *word = [Word at:text.place];
+        UInt64 address = word.value;
+        if (address == 0) { return YES; }
+        Page page = [Pages take];
+        if (![page isThere]) { return NO; }
+        Word *place = [Word at:room.place + 8 * i];
+        place.value = page.place;
+        if (![Tables textFrom:(Address){.value = address} in:table size:size to:[page at:0 count:PAGE] count:PAGE]) { return NO; }
+    }
+    return NO;
+}
+
++ (Int64)exec
+{
+    Bytes path = [Calls roomAt:FIRST_PATH];
+    UInt64 list = [Calls argument:1];
+    if (![Calls path:0 to:path]) { return -1; }
+    Bytes room = [Calls roomAt:PROGRAM_ARGUMENTS];
+    [room clear:8 * MOST_ARGUMENTS];
+    Int64 result = -1;
+    if ([Calls takeArgumentsAt:list to:room]) { result = [CallMemory run:path.place with:room.place]; }
+    for (UInt64 i = 0; i < MOST_ARGUMENTS; i++) {
+        Word *place = [Word at:room.place + 8 * i];
+        if (place.value == 0) { break; }
+        [Pages give:(Page){.place = place.value}];
+    }
+    return result;
+}
+
+/// An open file for one end of a pipe
++ (void)fill:(File)file with:(UInt64)pipe writing:(BOOL)writing
+{
+    FileWords *words = [FileWords at:file.place];
+    words.what = pipe;
+    words.mayRead = writing ? 0 : 1;
+    words.mayWrite = writing ? 1 : 0;
+    words.kind = IS_PIPE;
+}
+
++ (Int64)pipe
+{
+    Process me = [Process running];
+    File from = [Files take];
+    if (![from isThere]) { return -1; }
+    File to = [Files take];
+    if (![to isThere]) {
+        [Files close:from];
+        return -1;
+    }
+    UInt64 pipe = [Pipes startNamed:[CallMemory pipeName]];
+    UInt64 first = MOST_OPEN;
+    UInt64 second = MOST_OPEN;
+    if (pipe != 0) {
+        [Calls fill:from with:pipe writing:NO];
+        [Calls fill:to with:pipe writing:YES];
+        first = [Files add:from to:me];
+        if (first != MOST_OPEN) { second = [Files add:to to:me]; }
+    }
+    if (second != MOST_OPEN) {
+        Bytes numbers = [Calls roomAt:FEW_BYTES];
+        [numbers setNumber:first at:0];
+        [numbers setNumber:second at:4];
+        if ([Tables to:(Address){.value = [Calls argument:0]} in:[me table] size:[me size] from:numbers count:8]) { return 0; }
+        [Files set:(File){.place = 0} of:me at:second];
+    }
+    if (first != MOST_OPEN) { [Files set:(File){.place = 0} of:me at:first]; }
+    [Files close:from];
+    [Files close:to];
+    return -1;
+}
+
+@end

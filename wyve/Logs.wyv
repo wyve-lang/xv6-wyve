@@ -70,6 +70,8 @@ const UInt64 MOST_OF_A_CALL = 10;
 /// Every system call that writes to the disk is between these two.
 + (void)beginCall;
 + (void)endCall;
+/// The same around some work: the call ends whichever way the work does.
++ (Int64)call:(Int64 (^)(void))work;
 /// In place of `[Blocks write:]`: the block goes to the disk with all others of the call. Only for who has it.
 + (void)write:(Block)block;
 /// Waits until what was written before is on the disk.
@@ -287,6 +289,14 @@ const UInt64 MOST_OF_A_CALL = 10;
         [Logs empty:NO];
     }
     [lock hold:^{ return [Logs finish]; }];
+}
+
++ (Int64)call:(Int64 (^)(void))work
+{
+    [Logs beginCall];
+    Int64 result = work();
+    [Logs endCall];
+    return result;
 }
 
 + (void)write:(Block)block
