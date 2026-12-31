@@ -4,7 +4,8 @@
 [Wyve](https://github.com/wyve-lang/wyve), one file at a time. After each file it still has to pass xv6's own tests, `usertests`, and
 the programs that run on it stay in C as they are.
 
-What is still C: the start of the kernel, and what the kernel itself prints.
+What is still C: the first instructions, before the kernel may use its own table of pages (`kernel/start.c`), the memory that the kernel works with
+(`kernel/wyve.c`), and four functions that compilers call by themselves (`kernel/string.c`).
 
 | In Wyve | In place of |
 |---|---|
@@ -25,6 +26,8 @@ What is still C: the start of the kernel, and what the kernel itself prints.
 | [`wyve/Calls.wyv`](wyve/Calls.wyv): the system calls | `kernel/syscall.c`, `kernel/sysfile.c`, `kernel/sysproc.c` |
 | [`wyve/Programs.wyv`](wyve/Programs.wyv): how a program from the disk begins | `kernel/exec.c` |
 | [`wyve/Clock.wyv`](wyve/Clock.wyv): the time, and waiting for it to pass | a part of `kernel/trap.c` |
+| [`wyve/Start.wyv`](wyve/Start.wyv): the order in which all begins | `kernel/main.c` |
+| [`wyve/Printer.wyv`](wyve/Printer.wyv) and [`wyve/Stop.wyv`](wyve/Stop.wyv): what the kernel prints, and how it stops | `kernel/printk.c` |
 | [`wyve/Traps.wyv`](wyve/Traps.wyv): the way into the kernel for system calls and interrupts, and back | the rest of it |
 | [`wyve/Drive.wyv`](wyve/Drive.wyv): the disk, by virtio | `kernel/virtio_disk.c` |
 | [`wyve/Interrupts.wyv`](wyve/Interrupts.wyv): which device interrupts | `kernel/plic.c` |
@@ -35,7 +38,8 @@ What is still C: the start of the kernel, and what the kernel itself prints.
 and a lock are each a struct with one number, which costs nothing, and passing one for another does not compile. A lock is held around the work,
 so nobody can forget to give it back.
 
-`kernel/wyve.c` has the names by which the two sides call each other. It gets smaller again as more of the kernel is in Wyve.
+Wyve has no variables that belong to the whole program and can be changed, so `kernel/wyve.c` has them and says where they are. It also compares
+xv6's `struct`s with what the files in `wyve/` have written down of them, so that a difference does not compile.
 
 ## Build it and test it
 

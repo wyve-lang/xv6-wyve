@@ -8,21 +8,14 @@
 #import "Pages.wyv"
 #import "Pipes.wyv"
 #import "Processes.wyv"
+#import "Stop.wyv"
 #import "Tables.wyv"
 
 @interface FileMemory : CLibrary
 /// The lock of the table, and the files after it
 @symbol("file_table")
 + (UInt64)table;
-@symbol("file_name")
-+ (UInt64)name;
-@symbol("file_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 SHARES_A_CLOSED_FILE = 0;
-const UInt64 CLOSES_A_CLOSED_FILE = 1;
-const UInt64 USES_A_CLOSED_FILE = 2;
 
 /// The only device that programs can read and write
 const UInt64 THE_CONSOLE = 1;
@@ -91,7 +84,7 @@ const UInt64 OPEN_FILES = 208;
 
 + (Lock)lock { return (Lock){.place = [FileMemory table]}; }
 
-+ (void)start { [Locks start:[Files lock] named:[FileMemory name]]; }
++ (void)start { [Locks start:[Files lock]]; }
 
 /// Only for who has the lock of the table, as the next two.
 + (UInt64)claim
@@ -110,7 +103,7 @@ const UInt64 OPEN_FILES = 208;
 + (UInt64)addUser:(UInt64)place
 {
     FileWords *words = [FileWords at:place];
-    if (words.users < 1) { [FileMemory stopFor:SHARES_A_CLOSED_FILE]; }
+    if (words.users < 1) { [Stop because:@"filedup"]; }
     words.users = words.users + 1;
     return 0;
 }
@@ -119,7 +112,7 @@ const UInt64 OPEN_FILES = 208;
 + (UInt64)removeUser:(UInt64)place
 {
     FileWords *words = [FileWords at:place];
-    if (words.users < 1) { [FileMemory stopFor:CLOSES_A_CLOSED_FILE]; }
+    if (words.users < 1) { [Stop because:@"fileclose"]; }
     UInt32 left = words.users - 1;
     if (left == 0) { words.kind = IS_CLOSED; }
     words.users = left;
@@ -165,7 +158,7 @@ const UInt64 OPEN_FILES = 208;
     UInt32 kind = words.kind;
     if (kind == IS_PIPE) { return [Pipes read:(Pipe){.place = words.what} to:(Address){.value = address} count:count]; }
     if (kind == IS_DEVICE) { return words.device == THE_CONSOLE ? [Console read:(Address){.value = address} count:count] : -1; }
-    if (kind != IS_ON_DISK) { [FileMemory stopFor:USES_A_CLOSED_FILE]; }
+    if (kind != IS_ON_DISK) { [Stop because:@"fileread or filewrite"]; }
     Inode inode = {.place = words.what};
     Buffer buffer = {.isOfProcess = YES, .place = address};
     [Inodes take:inode];
@@ -183,7 +176,7 @@ const UInt64 OPEN_FILES = 208;
     UInt32 kind = words.kind;
     if (kind == IS_PIPE) { return [Pipes write:(Pipe){.place = words.what} from:(Address){.value = address} count:count]; }
     if (kind == IS_DEVICE) { return words.device == THE_CONSOLE ? [Console write:(Address){.value = address} count:count] : -1; }
-    if (kind != IS_ON_DISK) { [FileMemory stopFor:USES_A_CLOSED_FILE]; }
+    if (kind != IS_ON_DISK) { [Stop because:@"fileread or filewrite"]; }
     Inode inode = {.place = words.what};
     UInt64 all = (UInt64)count;
     UInt64 done = 0;

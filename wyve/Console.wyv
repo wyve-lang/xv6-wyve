@@ -2,6 +2,7 @@
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "Pipes.wyv"
+#import "Printer.wyv"
 #import "Processes.wyv"
 #import "Serial.wyv"
 #import "Tables.wyv"
@@ -9,11 +10,6 @@
 @interface ConsoleMemory : CLibrary
 @symbol("console_place")
 + (UInt64)place;
-@symbol("console_name")
-+ (UInt64)name;
-/// Prints which processes there are
-@symbol("procdump")
-+ (void)listProcesses;
 @end
 
 /// How many letters wait at most
@@ -55,7 +51,7 @@ const UInt64 DELETE = 127;
 
 + (void)start
 {
-    [Locks start:[Console lock] named:[ConsoleMemory name]];
+    [Locks start:[Console lock]];
     [Serial start];
 }
 
@@ -132,11 +128,27 @@ const UInt64 DELETE = 127;
     }
 }
 
+/// It takes no lock of a process, so that it also works when one of them is never given back.
++ (void)listProcesses
+{
+    [Printer print:@"\n"];
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Process process = [Processes at:i];
+        ProcessWords *words = [ProcessWords at:process.place];
+        UInt32 state = words.state;
+        if (state == 0) { continue; }
+        [Printer number:words.number];
+        [Printer print:state == SLEEPS ? @" sleep  " : state == WANTS_TO_RUN ? @" runble " : state == IS_RUNNING ? @" run    " : state == 1 ? @" used " : @" zombie "];
+        [Printer print:[process name] most:PROCESS_NAME_BYTES];
+        [Printer print:@"\n"];
+    }
+}
+
 + (UInt64)type:(UInt64)letter
 {
     ConsoleWords *words = [ConsoleWords at:[ConsoleMemory place]];
     if (letter == LIST_PROCESSES) {
-        [ConsoleMemory listProcesses];
+        [Console listProcesses];
     } else if (letter == LINE_BACK) {
         [Console lineBack];
     } else if (letter == ONE_BACK || letter == DELETE) {

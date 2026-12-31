@@ -6,9 +6,11 @@
 #import "Locks.wyv"
 #import "Logs.wyv"
 #import "Pages.wyv"
+#import "Printer.wyv"
 #import "Processes.wyv"
 #import "SleepLocks.wyv"
 #import "Space.wyv"
+#import "Stop.wyv"
 #import "Tables.wyv"
 
 /// How many inodes can be in memory, and the bytes of xv6's `struct inode`
@@ -184,8 +186,6 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
 /// The lock of the table, and the inodes after it
 @symbol("inode_table")
 + (UInt64)table;
-@symbol("inode_name")
-+ (UInt64)name;
 @end
 
 @implementation Inodes
@@ -206,10 +206,10 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
 
 + (void)start
 {
-    [Locks start:[Inodes lock] named:[InodeMemory name]];
+    [Locks start:[Inodes lock]];
     for (UInt64 i = 0; i < MOST_INODES; i++) {
         Inode inode = [Inodes at:i];
-        [SleepLocks start:[inode lock] named:[InodeMemory name]];
+        [SleepLocks start:[inode lock]];
     }
 }
 
@@ -223,7 +223,13 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
             return [record kind] != 0 && [record links] == 0 ? 1 : 0;
         }];
         if (isOrphan == 0) { continue; }
-        [DiskMemory sayOrphan:number];
+        UInt64 orphan = number;
+        [Printer together:^{
+            [Printer print:@"ireclaim: orphaned inode "];
+            [Printer number:orphan];
+            [Printer print:@"\n"];
+            return 0;
+        }];
         Inode inode = [Inodes find:number of:disk];
         [Logs beginCall];
         // its record has to be in memory for `leave:` to see that nobody has it
@@ -249,7 +255,7 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
         }];
         if (isMine != 0) { return [Inodes find:number of:disk]; }
     }
-    [DiskMemory sayFull:INODES];
+    [Printer together:^{ [Printer print:@"ialloc: no inodes\n"]; return 0; }];
     return (Inode){.place = 0};
 }
 
@@ -304,7 +310,7 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
 {
     Lock table = [Inodes lock];
     UInt64 place = [table hold:^{ return [Inodes look:number of:disk]; }];
-    if (place == 0) { [DiskMemory stopFor:NO_INODE_IN_MEMORY]; }
+    if (place == 0) { [Stop because:@"iget: no inodes"]; }
     return (Inode){.place = place};
 }
 
@@ -344,9 +350,9 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
 
 + (void)take:(Inode)inode
 {
-    if (![inode isThere]) { [DiskMemory stopFor:LOCKS_NOTHING]; }
+    if (![inode isThere]) { [Stop because:@"ilock"]; }
     InodeWords *words = [InodeWords at:inode.place];
-    if (words.users < 1) { [DiskMemory stopFor:LOCKS_NOTHING]; }
+    if (words.users < 1) { [Stop because:@"ilock"]; }
     [SleepLocks take:[inode lock]];
     if (words.isRead != 0) { return; }
     UInt64 number = [inode number];
@@ -357,12 +363,12 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
         return 0;
     }];
     words.isRead = 1;
-    if ([here kind] == 0) { [DiskMemory stopFor:INODE_WITHOUT_KIND]; }
+    if ([here kind] == 0) { [Stop because:@"ilock: no type"]; }
 }
 
 + (void)give:(Inode)inode
 {
-    if (![inode isThere] || ![SleepLocks has:[inode lock]]) { [DiskMemory stopFor:UNLOCKS_WHAT_IT_HAS_NOT]; }
+    if (![inode isThere] || ![SleepLocks has:[inode lock]]) { [Stop because:@"iunlock"]; }
     [SleepLocks give:[inode lock]];
 }
 
@@ -386,7 +392,7 @@ const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
 
 + (UInt64)blockAt:(UInt64)index of:(Inode)inode making:(BOOL)making
 {
-    if (index >= MOST_BLOCKS) { [DiskMemory stopFor:BEHIND_THE_LAST_BLOCK]; }
+    if (index >= MOST_BLOCKS) { [Stop because:@"bmap: out of range"]; }
     Record record = [inode record];
     UInt64 disk = [inode disk];
     UInt64 first = index < IN_RECORD ? index : IN_RECORD;

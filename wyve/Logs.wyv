@@ -6,25 +6,15 @@
 // own places, and the header is emptied. If the machine stops before that, the next start does it again from the log.
 #import "Blocks.wyv"
 #import "Locks.wyv"
+#import "Printer.wyv"
 #import "Processes.wyv"
+#import "Stop.wyv"
 
 @interface LogMemory : CLibrary
 /// Where xv6 has what it knows of the log: `LogWords`
 @symbol("log_place")
 + (UInt64)place;
-@symbol("log_name")
-+ (UInt64)name;
-/// Prints that block `index` of the log goes to `number` again.
-@symbol("log_recovering")
-+ (void)sayBlock:(UInt64)index goesTo:(UInt64)number;
-@symbol("log_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 ENDED_WHILE_WRITING = 0;
-const UInt64 TOO_MANY_BLOCKS = 1;
-const UInt64 WRITTEN_BY_NO_CALL = 2;
-const UInt64 HEADER_IS_BROKEN = 3;
 
 /// How many blocks the log has room for, and how many of them one system call may change
 const UInt64 LOG_ROOM = 30;
@@ -107,7 +97,7 @@ const UInt64 MOST_OF_A_CALL = 10;
 - (void)copyFrom:(Header)other
 {
     UInt64 count = [other blockCount];
-    if (count > LOG_ROOM) { [LogMemory stopFor:HEADER_IS_BROKEN]; }
+    if (count > LOG_ROOM) { [Stop because:@"the log on the disk is broken"]; }
     [self setBlockCount:count];
     for (UInt64 i = 0; i < count; i++) { [self setNumber:[other numberAt:i] at:i]; }
 }
@@ -160,6 +150,18 @@ const UInt64 MOST_OF_A_CALL = 10;
     }
 }
 
++ (void)say:(UInt64)index goesTo:(UInt64)number
+{
+    [Printer together:^{
+        [Printer print:@"recovering tail "];
+        [Printer number:index];
+        [Printer print:@" dst "];
+        [Printer number:number];
+        [Printer print:@"\n"];
+        return 0;
+    }];
+}
+
 /// Copies them from the log to their own places. `again`: after a start, when no block is kept in memory for it.
 + (void)empty:(BOOL)again
 {
@@ -168,7 +170,7 @@ const UInt64 MOST_OF_A_CALL = 10;
     Header header = [log header];
     for (UInt64 i = 0; i < [header blockCount]; i++) {
         UInt64 number = [header numberAt:i];
-        if (again) { [LogMemory sayBlock:i goesTo:number]; }
+        if (again) { [Logs say:i goesTo:number]; }
         Block from = [log takeBlock:i];
         Block to = [Blocks take:number of:words.disk];
         [[to bytes] copy:BLOCK from:[from bytes]];
@@ -184,7 +186,7 @@ const UInt64 MOST_OF_A_CALL = 10;
 + (void)startAt:(UInt64)start of:(UInt64)disk
 {
     DiskLog log = [DiskLog only];
-    [Locks start:[log lock] named:[LogMemory name]];
+    [Locks start:[log lock]];
     LogWords *words = [LogWords at:log.place];
     words.start = start;
     words.disk = disk;
@@ -216,7 +218,7 @@ const UInt64 MOST_OF_A_CALL = 10;
 {
     DiskLog log = [DiskLog only];
     LogWords *words = [LogWords at:log.place];
-    if (words.isWriting != 0) { [LogMemory stopFor:ENDED_WHILE_WRITING]; }
+    if (words.isWriting != 0) { [Stop because:@"log.committing"]; }
     UInt64 left = words.calls - 1;
     words.calls = left;
     if (left == 0) {
@@ -243,8 +245,8 @@ const UInt64 MOST_OF_A_CALL = 10;
     Header header = [log header];
     LogWords *words = [LogWords at:log.place];
     UInt64 count = [header blockCount];
-    if (count >= LOG_ROOM) { [LogMemory stopFor:TOO_MANY_BLOCKS]; }
-    if (words.calls < 1) { [LogMemory stopFor:WRITTEN_BY_NO_CALL]; }
+    if (count >= LOG_ROOM) { [Stop because:@"too big a transaction"]; }
+    if (words.calls < 1) { [Stop because:@"log_write outside of trans"]; }
     UInt64 number = [block number];
     for (UInt64 i = 0; i < count; i++) {
         if ([header numberAt:i] == number) { return 0; }        // it goes to the disk once, as it is at the end

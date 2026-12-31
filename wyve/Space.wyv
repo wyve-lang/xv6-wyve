@@ -2,31 +2,15 @@
 #import "Blocks.wyv"
 #import "Logs.wyv"
 #import "Pages.wyv"
+#import "Printer.wyv"
+#import "Stop.wyv"
 
 @interface DiskMemory : CLibrary
 /// Where the kernel has `DiskWords`
 @symbol("disk_words")
 + (UInt64)words;
-/// Prints what the disk has no more of.
-@symbol("disk_full")
-+ (void)sayFull:(UInt64)what;
-@symbol("disk_orphan")
-+ (void)sayOrphan:(UInt64)number;
-@symbol("disk_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
 
-const UInt64 NO_FILE_SYSTEM = 0;
-const UInt64 FREE_ALREADY = 1;
-const UInt64 NO_INODE_IN_MEMORY = 2;
-const UInt64 LOCKS_NOTHING = 3;
-const UInt64 INODE_WITHOUT_KIND = 4;
-const UInt64 UNLOCKS_WHAT_IT_HAS_NOT = 5;
-const UInt64 BEHIND_THE_LAST_BLOCK = 6;
-
-/// What `sayFull:` is about
-const UInt64 BLOCKS = 0;
-const UInt64 INODES = 1;
 
 const UInt64 DISK_MAGIC = 0x10203040;
 const UInt64 DISK_WORDS_BYTES = 32;
@@ -64,7 +48,7 @@ const UInt64 MAP_BITS = 8 * BLOCK;
         return 0;
     }];
     DiskWords *words = [DiskWords at:here.place];
-    if (words.magic != DISK_MAGIC) { [DiskMemory stopFor:NO_FILE_SYSTEM]; }
+    if (words.magic != DISK_MAGIC) { [Stop because:@"invalid file system"]; }
 }
 
 /// The first of `count` bits that is 0, or `count`.
@@ -102,7 +86,7 @@ const UInt64 MAP_BITS = 8 * BLOCK;
             return first + found;
         }
     }
-    [DiskMemory sayFull:BLOCKS];
+    [Printer together:^{ [Printer print:@"balloc: out of blocks\n"]; return 0; }];
     return 0;
 }
 
@@ -114,7 +98,7 @@ const UInt64 MAP_BITS = 8 * BLOCK;
         UInt64 i = number % MAP_BITS;
         UInt64 bit = 1 << i % 8;
         UInt64 byte = [map byteAt:i / 8];
-        if ((byte & bit) == 0) { [DiskMemory stopFor:FREE_ALREADY]; }
+        if ((byte & bit) == 0) { [Stop because:@"freeing free block"]; }
         [map setByte:byte - bit at:i / 8];
         [Logs write:block];
         return 0;

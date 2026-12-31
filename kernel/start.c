@@ -2,9 +2,8 @@
 #include "param.h"
 #include "memlayout.h"
 #include "riscv.h"
-#include "defs.h"
 
-void main();
+void Start_main();
 void timerinit();
 
 // entry.S needs one stack per CPU.
@@ -20,9 +19,9 @@ start()
   x |= MSTATUS_MPP_S;
   w_mstatus(x);
 
-  // set M Exception Program Counter to main, for mret.
+  // set M Exception Program Counter to wyve/Start.wyv, for mret.
   // requires gcc -mcmodel=medany
-  w_mepc((uint64)main);
+  w_mepc((uint64)Start_main);
 
   // disable paging for now.
   w_satp(0);
@@ -47,7 +46,7 @@ start()
   int id = r_mhartid();
   w_tp(id);
 
-  // switch to supervisor mode and jump to main().
+  // switch to supervisor mode and jump to wyve/Start.wyv.
   asm volatile("mret");
 }
 

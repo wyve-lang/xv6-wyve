@@ -75,3 +75,11 @@ trap_leave:
 device_fence:
         fence iorw, iorw
         ret
+
+# what was written to the tables has to be there first, and what the processor remembers of old ones has to go
+.globl use_table
+use_table:
+        sfence.vma zero, zero
+        csrw satp, a0
+        sfence.vma zero, zero
+        ret

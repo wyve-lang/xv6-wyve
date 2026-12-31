@@ -5,26 +5,16 @@
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "Processes.wyv"
+#import "Stop.wyv"
 
 @interface DriveMemory : CLibrary
 /// 1024 bytes of 0
 @symbol("drive_place")
 + (UInt64)place;
-@symbol("drive_name")
-+ (UInt64)name;
 /// kernel/registers.S: what comes before is there for the devices before what follows, and the other way round.
 @symbol("device_fence")
 + (void)finishBefore;
-@symbol("drive_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 NO_DRIVE = 0;
-const UInt64 DRIVE_WANTS_MORE = 1;
-const UInt64 IN_USE_ALREADY = 2;
-const UInt64 TOO_FEW_PARTS = 3;
-const UInt64 DRIVE_FAILED = 4;
-const UInt64 NOT_ASKED_FOR = 5;
 
 const UInt64 DRIVE = 0x10001000;
 
@@ -120,7 +110,7 @@ const UInt64 RING_COUNTS = 1 << 16;
 @property UInt32 state;         // this one is only for the kernel
 @end
 
-const UInt32 IS_FREE = 0;
+const UInt32 IS_UNUSED = 0;
 const UInt32 IS_ON_ITS_WAY = 1;
 const UInt32 IS_DONE = 2;
 
@@ -152,10 +142,10 @@ const UInt64 SECTOR = 512;
 
 + (void)start
 {
-    [Locks start:[Drive lock] named:[DriveMemory name]];
+    [Locks start:[Drive lock]];
     DriveRegisters *drive = [DriveRegisters at:DRIVE];
     if (drive.magic != DRIVE_MAGIC || drive.version != 2 || drive.kind != IS_A_DISK || drive.maker != FROM_QEMU) {
-        [DriveMemory stopFor:NO_DRIVE];
+        [Stop because:@"could not find virtio disk"];
     }
     drive.state = 0;
     drive.state = WAS_FOUND;
@@ -163,10 +153,10 @@ const UInt64 SECTOR = 512;
     UInt64 offers = drive.offers;
     drive.accepted = (UInt32)(offers - (offers & NOT_USED));
     drive.state = HAS_AGREED;
-    if ((drive.state & AGREEMENT) == 0) { [DriveMemory stopFor:DRIVE_WANTS_MORE]; }
+    if ((drive.state & AGREEMENT) == 0) { [Stop because:@"virtio disk FEATURES_OK unset"]; }
     drive.queue = 0;
-    if (drive.isReady != 0) { [DriveMemory stopFor:IN_USE_ALREADY]; }
-    if (drive.mostParts < PARTS) { [DriveMemory stopFor:TOO_FEW_PARTS]; }
+    if (drive.isReady != 0) { [Stop because:@"virtio disk should not be ready"]; }
+    if (drive.mostParts < PARTS) { [Stop because:@"virtio disk max queue too short"]; }
     drive.parts = (UInt32)PARTS;
     UInt64 place = [DriveMemory place];
     drive.partsLow = (UInt32)((place + PARTS_AT) & 0xffffffff);
@@ -211,7 +201,7 @@ const UInt64 SECTOR = 512;
     for (UInt64 i = 0; i < MOST_REQUESTS; i++) {
         UInt64 place = [Drive request:i];
         RequestWords *request = [RequestWords at:place];
-        if (request.state != IS_FREE) { continue; }
+        if (request.state != IS_UNUSED) { continue; }
         request.state = IS_ON_ITS_WAY;
         request.writes = writing ? 1 : 0;
         request.sector = sector;
@@ -237,7 +227,7 @@ const UInt64 SECTOR = 512;
         [Processes prepareToWaitFor:place];
         return 0;
     }
-    request.state = IS_FREE;
+    request.state = IS_UNUSED;
     [Processes wakeAllFor:[DriveMemory place]];
     return 1;
 }
@@ -255,11 +245,11 @@ const UInt64 SECTOR = 512;
         UInt64 answered = words.answered;
         DoneWords *one = [DoneWords at:[DriveMemory place] + DONE_AT + 4 + answered % PARTS * 8];
         UInt64 part = one.part;
-        if (part % PARTS_OF_ONE != 0 || part / PARTS_OF_ONE >= MOST_REQUESTS) { [DriveMemory stopFor:NOT_ASKED_FOR]; }
+        if (part % PARTS_OF_ONE != 0 || part / PARTS_OF_ONE >= MOST_REQUESTS) { [Stop because:@"virtio_disk_intr"]; }
         UInt64 place = [Drive request:part / PARTS_OF_ONE];
         RequestWords *request = [RequestWords at:place];
-        if (request.state != IS_ON_ITS_WAY) { [DriveMemory stopFor:NOT_ASKED_FOR]; }
-        if (request.failed != 0) { [DriveMemory stopFor:DRIVE_FAILED]; }
+        if (request.state != IS_ON_ITS_WAY) { [Stop because:@"virtio_disk_intr"]; }
+        if (request.failed != 0) { [Stop because:@"virtio_disk_intr status"]; }
         request.state = IS_DONE;
         [Processes wakeAllFor:place];
         words.answered = answered + 1;

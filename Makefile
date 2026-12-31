@@ -4,13 +4,10 @@ U=user
 OBJS = \
   $K/entry.o \
   $K/start.o \
-  $K/printk.o \
   $K/wyve.o \
   $K/wyve-ir.o \
   $K/lock.o \
   $K/string.o \
-  $K/main.o \
-  $K/proc.o \
   $K/swtch.o \
   $K/trampoline.o \
   $K/registers.o \

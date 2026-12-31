@@ -1,20 +1,13 @@
 // Processes: which one is running, and how one waits for something and is woken. In place of a part of xv6's `proc.c`, which has the rest.
 #import "Locks.wyv"
+#import "Stop.wyv"
 #import "Tables.wyv"
 
 @interface ProcessMemory : CLibrary
 /// Where the first process is. There are `MOST_PROCESSES` of them, one after the other.
 @symbol("process_first")
 + (UInt64)first;
-@symbol("process_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 WAITS_FOR_NOTHING = 0;
-const UInt64 LEAVES_WITHOUT_ITS_LOCK = 1;
-const UInt64 LEAVES_WITH_ANOTHER_LOCK = 2;
-const UInt64 LEAVES_WHILE_IT_RUNS = 3;
-const UInt64 LEAVES_WITH_INTERRUPTS = 4;
 
 /// kernel/swtch.S
 @interface Switch : CLibrary
@@ -28,6 +21,7 @@ const UInt64 LEAVES_WITH_INTERRUPTS = 4;
 const UInt64 PROCESS_REGISTERS = 96;
 const UInt64 PROCESSOR_REGISTERS = 8;
 const UInt64 PROCESS_NAME = 344;
+const UInt64 PROCESS_NAME_BYTES = 16;
 
 /// How many processes there can be, and how many bytes xv6's `struct proc` has
 const UInt64 MOST_PROCESSES = 64;
@@ -82,6 +76,8 @@ const UInt64 PROGRAM_PLACES = 768;          // as many places again
 + (Process)running;
 - (Lock)lock;
 - (UInt64)number;
+/// Up to `PROCESS_NAME_BYTES`, with a 0 at the end if it is shorter
+- (Bytes)name;
 /// Has somebody asked it to end?
 - (BOOL)isKilled;
 /// Only for the process itself, as the size
@@ -129,6 +125,8 @@ const UInt64 PROGRAM_PLACES = 768;          // as many places again
     ProcessWords *words = [ProcessWords at:self.place];
     return words.number;
 }
+
+- (Bytes)name { return (Bytes){.place = self.place + PROCESS_NAME}; }
 
 - (BOOL)isKilled
 {
@@ -223,12 +221,12 @@ const UInt64 PROGRAM_PLACES = 768;          // as many places again
 + (void)letOthersRun
 {
     Process me = [Process running];
-    if (![Locks has:[me lock]]) { [ProcessMemory stopFor:LEAVES_WITHOUT_ITS_LOCK]; }
+    if (![Locks has:[me lock]]) { [Stop because:@"sched p->lock"]; }
     Waiting *waiting = [Waiting at:[Processors this]];
-    if (waiting.depth != 1) { [ProcessMemory stopFor:LEAVES_WITH_ANOTHER_LOCK]; }
+    if (waiting.depth != 1) { [Stop because:@"sched locks"]; }
     ProcessWords *words = [ProcessWords at:me.place];
-    if (words.state == IS_RUNNING) { [ProcessMemory stopFor:LEAVES_WHILE_IT_RUNS]; }
-    if ([Processors interruptsAreOn] != 0) { [ProcessMemory stopFor:LEAVES_WITH_INTERRUPTS]; }
+    if (words.state == IS_RUNNING) { [Stop because:@"sched RUNNING"]; }
+    if ([Processors interruptsAreOn] != 0) { [Stop because:@"sched interruptible"]; }
     // if interrupts came before it took its lock is for this process to know, and not for the processor
     UInt32 before = waiting.before;
     [Switch from:me.place + PROCESS_REGISTERS to:[Processors this] + PROCESSOR_REGISTERS];
@@ -238,7 +236,7 @@ const UInt64 PROGRAM_PLACES = 768;          // as many places again
 
 + (void)prepareToWaitFor:(UInt64)what
 {
-    if (what == 0) { [ProcessMemory stopFor:WAITS_FOR_NOTHING]; }
+    if (what == 0) { [Stop because:@"sleep_prepare: zero chan"]; }
     Process me = [Process running];
     UInt64 place = me.place;
     [[me lock] hold:^{ return [Processes at:place waitsFor:what]; }];
