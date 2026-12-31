@@ -1,0 +1,173 @@
+// Looks at a disk of xv6 from outside: `wyvec run tests/disk.wyv -- fs.img`, after the tests and with the machine off. The blocks that are
+// marked as used have to be just those that files have, each has to be in one file only, and an inode has to be in as many folders as it says.
+// `usertests` do not see all of that: a kernel that never gives some blocks back passes them.
+
+const UInteger BLOCK = 1024;
+const UInteger RECORD = 64;
+const UInteger ENTRY = 16;
+const UInteger IN_RECORD = 12;
+const UInteger FOLDER = 1;
+
+@interface Disk : Object
+@property String *bytes;
+@property UInteger size, inodes, inodeStart, mapStart, logStart;
+/// For each block the inode that has it, or 0, and for each inode in how many folders it is
+@property (strong) MutableArray<int> *owners;
+@property (strong) MutableArray<int> *links;
+@property int mistakes;
+@end
+
+@implementation Disk
+
+- (UInteger)numberAt:(UInteger)place
+{
+    UInteger n = 0;
+    for (UInteger i = 0; i < 4; i++) { n |= (UInteger)self.bytes[place + i] << 8 * i; }
+    return n;
+}
+
+- (UInteger)halfAt:(UInteger)place { return (UInteger)self.bytes[place] | (UInteger)self.bytes[place + 1] << 8; }
+
+- (void)say:(String *)what
+{
+    self.mistakes += 1;
+    if (self.mistakes <= 10) { Log(@"%@", what); }
+}
+
+/// The blocks before this one are for the disk itself: the log, the inodes and the map.
+- (UInteger)firstForFiles { return self.mapStart + (self.size + 8 * BLOCK - 1) / (8 * BLOCK); }
+
+- (UInteger)recordOf:(UInteger)inode { return self.inodeStart * BLOCK + inode * RECORD; }
+
+/// `NO` if it is no block that a file can have.
+- (BOOL)give:(UInteger)block to:(UInteger)inode
+{
+    if (block < [self firstForFiles] || block >= self.size) {
+        [self say:[String stringWithFormat:@"inode %zu has block %zu, which is not for files", inode, block]];
+        return NO;
+    }
+    if (self.owners[block] != 0) { [self say:[String stringWithFormat:@"block %zu is in inode %d and in %zu", block, self.owners[block], inode]]; }
+    self.owners[block] = (int)inode;
+    return YES;
+}
+
+/// Goes through the entries of one block of a folder.
+- (void)readFolder:(UInteger)inode block:(UInteger)block entries:(UInteger)count
+{
+    for (UInteger i = 0; i < count; i++) {
+        UInteger at = block * BLOCK + i * ENTRY;
+        UInteger to = [self halfAt:at];
+        if (to == 0) { continue; }
+        // a folder is not said to be in itself
+        BOOL isDot = self.bytes[at + 2] == '.' && self.bytes[at + 3] == 0;
+        if (to >= self.inodes) {
+            [self say:[String stringWithFormat:@"folder %zu has inode %zu, which there is not", inode, to]];
+        } else if (!isDot) {
+            self.links[to] = self.links[to] + 1;
+        }
+    }
+}
+
+- (void)readInode:(UInteger)inode
+{
+    UInteger record = [self recordOf:inode];
+    BOOL isFolder = [self halfAt:record] == FOLDER;
+    UInteger size = [self numberAt:record + 8];
+    UInteger more = [self numberAt:record + 12 + 4 * IN_RECORD];
+    if (more != 0 && ![self give:more to:inode]) { return; }
+    UInteger count = more == 0 ? IN_RECORD : IN_RECORD + BLOCK / 4;
+    for (UInteger i = 0; i < count; i++) {
+        UInteger block = i < IN_RECORD ? [self numberAt:record + 12 + 4 * i] : [self numberAt:more * BLOCK + 4 * (i - IN_RECORD)];
+        if (block == 0) {
+            if (i * BLOCK < size) { [self say:[String stringWithFormat:@"inode %zu has %zu bytes, and no block %zu", inode, size, i]]; }
+            continue;
+        }
+        if (![self give:block to:inode] || !isFolder || i * BLOCK >= size) { continue; }
+        UInteger left = size - i * BLOCK;
+        [self readFolder:inode block:block entries:(left < BLOCK ? left : BLOCK) / ENTRY];
+    }
+}
+
+- (void)compareBlocks
+{
+    UInteger lost = 0;
+    UInteger unmarked = 0;
+    for (UInteger b = [self firstForFiles]; b < self.size; b++) {
+        BOOL isMarked = ((UInteger)self.bytes[self.mapStart * BLOCK + b / 8] >> b % 8 & 1) != 0;
+        if (isMarked && self.owners[b] == 0) { lost += 1; }
+        if (!isMarked && self.owners[b] != 0) { unmarked += 1; }
+    }
+    if (lost > 0) { [self say:[String stringWithFormat:@"%zu blocks are marked as used, and no file has them", lost]]; }
+    if (unmarked > 0) { [self say:[String stringWithFormat:@"%zu blocks are in files, and marked as free", unmarked]]; }
+}
+
+- (void)compareLinks
+{
+    for (UInteger i = 1; i < self.inodes; i++) {
+        UInteger record = [self recordOf:i];
+        int found = self.links[i];
+        if ([self halfAt:record] == 0) {
+            if (found != 0) { [self say:[String stringWithFormat:@"inode %zu is free, and in %d folders", i, found]]; }
+            continue;
+        }
+        UInteger says = [self halfAt:record + 6];
+        if (says != (UInteger)found) { [self say:[String stringWithFormat:@"inode %zu says that it is in %zu folders, and is in %d", i, says, found]]; }
+    }
+}
+
+/// How many inodes are in use, or 0 if this is no disk of xv6.
+- (UInteger)check
+{
+    if (self.bytes.length < 2 * BLOCK || [self numberAt:BLOCK] != 0x10203040) { return 0; }
+    self.size = [self numberAt:BLOCK + 4];
+    self.inodes = [self numberAt:BLOCK + 12];
+    self.logStart = [self numberAt:BLOCK + 20];
+    self.inodeStart = [self numberAt:BLOCK + 24];
+    self.mapStart = [self numberAt:BLOCK + 28];
+    if (self.bytes.length < self.size * BLOCK) { return 0; }
+    self.owners = [MutableArray array];
+    self.links = [MutableArray array];
+    for (UInteger i = 0; i < self.size; i++) { [self.owners addObject:0]; }
+    for (UInteger i = 0; i < self.inodes; i++) { [self.links addObject:0]; }
+    if ([self numberAt:self.logStart * BLOCK] != 0) { [self say:@"the log is not empty: start xv6 once more, which writes what is in it"]; }
+    UInteger used = 0;
+    for (UInteger i = 1; i < self.inodes; i++) {
+        if ([self halfAt:[self recordOf:i]] == 0) { continue; }
+        used += 1;
+        [self readInode:i];
+    }
+    [self compareBlocks];
+    [self compareLinks];
+    return used;
+}
+
+@end
+
+int main(void)
+{
+    @autoreleasepool {
+        if ([ProcessInfo argumentCount] != 2) {
+            Log(@"usage: wyvec run tests/disk.wyv -- fs.img");
+            return 2;
+        }
+        String *path = [ProcessInfo argumentAtIndex:1];
+        Result<String *> *file = [String stringWithContentsOfFile:path];
+        if (!file.ok) {
+            Log(@"cannot read %@", path);
+            return 2;
+        }
+        Disk *disk = [[Disk alloc] init];
+        disk.bytes = file.value;
+        UInteger used = [disk check];
+        if (used == 0) {
+            Log(@"%@ is no disk of xv6", path);
+            return 2;
+        }
+        if (disk.mistakes > 0) {
+            Log(@"%d mistakes", disk.mistakes);
+            return 1;
+        }
+        Log(@"the disk is right: %zu inodes are in use", used);
+    }
+    return 0;
+}
