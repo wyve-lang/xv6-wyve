@@ -4,9 +4,7 @@ U=user
 OBJS = \
   $K/entry.o \
   $K/start.o \
-  $K/console.o \
   $K/printk.o \
-  $K/uart.o \
   $K/wyve.o \
   $K/wyve-ir.o \
   $K/lock.o \
@@ -17,7 +15,6 @@ OBJS = \
   $K/trampoline.o \
   $K/registers.o \
   $K/kernelvec.o \
-  $K/plic.o \
   $K/virtio_disk.o
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-

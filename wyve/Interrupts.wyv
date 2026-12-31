@@ -1,0 +1,69 @@
+// The part of the machine that says which device interrupts: RISC-V calls it PLIC. In place of xv6's `plic.c`.
+
+/// The numbers that QEMU's `virt` gives its devices
+const UInt64 OF_THE_DISK = 1;
+const UInt64 OF_THE_CONSOLE = 10;
+
+/// Where it is, and how far the numbers of one processor are from those of the next one
+const UInt64 INTERRUPTS = 0x0c000000;
+const UInt64 WANTED = INTERRUPTS + 0x2080;
+const UInt64 WANTED_STEP = 0x100;
+const UInt64 SERVED = INTERRUPTS + 0x201000;
+const UInt64 SERVED_STEP = 0x2000;
+
+@interface InterruptWord : Device
+@property UInt32 value;
+@end
+
+/// What one processor has there
+@interface ServedWords : Device
+@property UInt32 atLeast;       // only devices that are more important than this interrupt it
+@property UInt32 device;        // reading it takes the next one, and writing it says that this one is done
+@end
+
+@interface Interrupts
+/// One processor calls this for all.
++ (void)start;
+/// Each processor calls this for itself.
++ (void)startOn:(UInt64)processor;
+/// The device that this processor has to serve, or 0
++ (UInt64)claimOn:(UInt64)processor;
++ (void)complete:(UInt64)device on:(UInt64)processor;
+@end
+
+@implementation Interrupts
+
+/// A device with importance 0 never interrupts.
++ (void)allow:(UInt64)device
+{
+    InterruptWord *importance = [InterruptWord at:INTERRUPTS + device * 4];
+    importance.value = 1;
+}
+
++ (void)start
+{
+    [Interrupts allow:OF_THE_CONSOLE];
+    [Interrupts allow:OF_THE_DISK];
+}
+
++ (void)startOn:(UInt64)processor
+{
+    InterruptWord *wanted = [InterruptWord at:WANTED + processor * WANTED_STEP];
+    wanted.value = 1 << OF_THE_CONSOLE | 1 << OF_THE_DISK;
+    ServedWords *served = [ServedWords at:SERVED + processor * SERVED_STEP];
+    served.atLeast = 0;
+}
+
++ (UInt64)claimOn:(UInt64)processor
+{
+    ServedWords *served = [ServedWords at:SERVED + processor * SERVED_STEP];
+    return served.device;
+}
+
++ (void)complete:(UInt64)device on:(UInt64)processor
+{
+    ServedWords *served = [ServedWords at:SERVED + processor * SERVED_STEP];
+    served.device = (UInt32)device;
+}
+
+@end

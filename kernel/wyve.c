@@ -496,8 +496,6 @@ static struct {
 } ftable;
 _Static_assert(__builtin_offsetof(typeof(ftable), file) == 24 && NFILE == 100 && AT(ofile, 208) && NOFILE == 16 && AT(name, 344), "ftable");
 
-struct devsw devsw[NDEV];
-
 void Files_start(void);
 
 uint64
@@ -510,18 +508,6 @@ uint64
 file_name(void)
 {
   return (uint64)"ftable";
-}
-
-long
-device_read(uint64 device, uint64 dst, long n)
-{
-  return device < NDEV && devsw[device].read ? devsw[device].read(1, dst, n) : -1;
-}
-
-long
-device_write(uint64 device, uint64 src, long n)
-{
-  return device < NDEV && devsw[device].write ? devsw[device].write(1, src, n) : -1;
 }
 
 void
@@ -613,27 +599,10 @@ _Static_assert(__builtin_offsetof(struct trapframe, kernel_satp) == 0 && __built
 
 void Traps_start(void);
 
-uint64
-trap_claim(void)
-{
-  return plic_claim();
-}
-
 void
-trap_complete(uint64 irq)
+trap_unknown(uint64 irq)
 {
-  plic_complete(irq);
-}
-
-void
-trap_device(uint64 irq)
-{
-  if (irq == UART0_IRQ)
-    uartintr();
-  else if (irq == VIRTIO0_IRQ)
-    virtio_disk_intr();
-  else
-    printk("unexpected interrupt irq=%d\n", (int)irq);
+  printk("unexpected interrupt irq=%d\n", (int)irq);
 }
 
 void
@@ -682,4 +651,94 @@ void
 trapinithart(void)
 {
   Traps_start();
+}
+
+// wyve/Interrupts.wyv
+_Static_assert(PLIC == 0x0c000000L && PLIC_SENABLE(1) == PLIC + 0x2180 && PLIC_SPRIORITY(1) == PLIC + 0x203000 &&
+                   PLIC_SCLAIM(1) == PLIC + 0x203004 && UART0_IRQ == 10 && VIRTIO0_IRQ == 1,
+               "the interrupts of devices");
+
+void Interrupts_start(void);
+void Interrupts_startOn_(uint64);
+
+void
+plicinit(void)
+{
+  Interrupts_start();
+}
+
+void
+plicinithart(void)
+{
+  Interrupts_startOn_(cpuid());
+}
+
+// wyve/Serial.wyv
+static struct {
+  struct spinlock lock;
+  uint busy;
+} serial;
+_Static_assert(__builtin_offsetof(typeof(serial), busy) == 24 && UART0 == 0x10000000L, "serial");
+
+extern volatile int panicking; // from printk.c
+extern volatile int panicked;  // from printk.c
+
+void Serial_sendNow_(uint64);
+
+uint64
+serial_place(void)
+{
+  return (uint64)&serial;
+}
+
+uint64
+serial_name(void)
+{
+  return (uint64)"uart";
+}
+
+uint64
+serial_stopping(void)
+{
+  return panicking;
+}
+
+uint64
+serial_stopped(void)
+{
+  return panicked;
+}
+
+void
+consputc(int c)
+{
+  Serial_sendNow_(c & 0xff);
+}
+
+// wyve/Console.wyv
+static struct {
+  struct spinlock lock;
+  uint64 count[3];
+  char typed[128];
+} console;
+_Static_assert(__builtin_offsetof(typeof(console), count) == 24 && __builtin_offsetof(typeof(console), typed) == 48 && CONSOLE == 1, "console");
+
+void Console_start(void);
+
+uint64
+console_place(void)
+{
+  return (uint64)&console;
+}
+
+uint64
+console_name(void)
+{
+  return (uint64)"cons";
+}
+
+void
+consoleinit(void)
+{
+  Console_start();
 }

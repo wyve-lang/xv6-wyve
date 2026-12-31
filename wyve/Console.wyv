@@ -1,0 +1,175 @@
+// The console: what is typed comes to programs line by line, and can be changed until the line ends. In place of xv6's `console.c`.
+#import "Locks.wyv"
+#import "Pages.wyv"
+#import "Pipes.wyv"
+#import "Processes.wyv"
+#import "Serial.wyv"
+#import "Tables.wyv"
+
+@interface ConsoleMemory : CLibrary
+@symbol("console_place")
++ (UInt64)place;
+@symbol("console_name")
++ (UInt64)name;
+/// Prints which processes there are
+@symbol("procdump")
++ (void)listProcesses;
+@end
+
+/// How many letters wait at most
+const UInt64 MOST_TYPED = 128;
+
+/// Its lock, then these, and then the letters. Each number counts from the start of the system.
+@interface ConsoleWords : Device
+@offset(24)
+@property UInt64 taken;         // what programs have read,
+@property UInt64 ready;         // what they may read,
+@property UInt64 typed;         // and all, with the line that has not ended
+@end
+
+/// Letters that mean something here. With the key `control`, a letter has the number that it has in the alphabet.
+const UInt64 END_OF_INPUT = 4;          // control-D
+const UInt64 ONE_BACK = 8;              // control-H
+const UInt64 LINE_END = 10;
+const UInt64 ENTER = 13;
+const UInt64 LIST_PROCESSES = 16;       // control-P
+const UInt64 LINE_BACK = 21;            // control-U
+const UInt64 BLANK = 32;
+const UInt64 DELETE = 127;
+
+@interface Console
++ (void)start;
+/// These are for the running process, and give how many bytes there were, or -1.
++ (Int64)write:(Address)address count:(Int64)count;
++ (Int64)read:(Address)address count:(Int64)count;
+/// After an interrupt of the serial port
++ (void)interrupted;
+@end
+
+@implementation Console
+
++ (Lock)lock { return (Lock){.place = [ConsoleMemory place]}; }
+
+/// The `count`th letter that was typed
++ (Bytes)letter:(UInt64)count { return (Bytes){.place = [ConsoleMemory place] + 48 + count % MOST_TYPED}; }
+
++ (void)start
+{
+    [Locks start:[Console lock] named:[ConsoleMemory name]];
+    [Serial start];
+}
+
++ (Int64)write:(Address)address count:(Int64)count
+{
+    Process me = [Process running];
+    Bytes room = [me roomAt:FEW_BYTES];
+    UInt64 all = count > 0 ? (UInt64)count : 0;
+    UInt64 done = 0;
+    while (done < all) {
+        UInt64 few = all - done < 32 ? all - done : 32;
+        if (![address hasAfter:done] || ![Tables from:[address after:done] in:[me table] size:[me size] to:room count:few]) { break; }
+        [Serial send:room count:few];
+        done += few;
+    }
+    return (Int64)done;
+}
+
+/// Reads up to the end of a line, `count`, or what there is. Only for who has the lock, as all up to `read`.
++ (UInt64)take:(Address)address done:(UInt64)done count:(UInt64)count
+{
+    ConsoleWords *words = [ConsoleWords at:[ConsoleMemory place]];
+    Process me = [Process running];
+    UInt64 i = done;
+    while (i < count) {
+        UInt64 taken = words.taken;
+        if (taken == words.ready) {
+            if ([me isKilled]) { return NO_USE; }
+            [Processes prepareToWaitFor:[ConsoleMemory place]];
+            return i | WAITS;
+        }
+        Bytes from = [Console letter:taken];
+        UInt64 letter = [from byteAt:0];
+        // it stays for the next time if there was something before it: only a read that gets nothing tells a program about the end
+        if (letter == END_OF_INPUT && i > 0) { return i; }
+        words.taken = taken + 1;
+        if (letter == END_OF_INPUT) { return i; }
+        if (![address hasAfter:i] || ![Tables to:[address after:i] in:[me table] size:[me size] from:from count:1]) { return i; }
+        i += 1;
+        if (letter == LINE_END) { return i; }
+    }
+    return i;
+}
+
+/// Takes the last letter back, also on the screen.
++ (void)back
+{
+    ConsoleWords *words = [ConsoleWords at:[ConsoleMemory place]];
+    words.typed = words.typed - 1;
+    [Serial sendNow:ONE_BACK];
+    [Serial sendNow:BLANK];
+    [Serial sendNow:ONE_BACK];
+}
+
++ (void)lineBack
+{
+    ConsoleWords *words = [ConsoleWords at:[ConsoleMemory place]];
+    while (words.typed != words.ready && [[Console letter:words.typed - 1] byteAt:0] != LINE_END) { [Console back]; }
+}
+
++ (void)add:(UInt64)letter
+{
+    ConsoleWords *words = [ConsoleWords at:[ConsoleMemory place]];
+    UInt64 typed = words.typed;
+    if (letter == 0 || typed - words.taken >= MOST_TYPED) { return; }
+    [Serial sendNow:letter];
+    Bytes to = [Console letter:typed];
+    [to setByte:letter at:0];
+    typed += 1;
+    words.typed = typed;
+    if (letter == LINE_END || letter == END_OF_INPUT || typed - words.taken == MOST_TYPED) {
+        words.ready = typed;
+        [Processes wakeAllFor:[ConsoleMemory place]];
+    }
+}
+
++ (UInt64)type:(UInt64)letter
+{
+    ConsoleWords *words = [ConsoleWords at:[ConsoleMemory place]];
+    if (letter == LIST_PROCESSES) {
+        [ConsoleMemory listProcesses];
+    } else if (letter == LINE_BACK) {
+        [Console lineBack];
+    } else if (letter == ONE_BACK || letter == DELETE) {
+        if (words.typed != words.ready) { [Console back]; }
+    } else {
+        [Console add:letter == ENTER ? LINE_END : letter];
+    }
+    return 0;
+}
+
++ (Int64)read:(Address)address count:(Int64)count
+{
+    Lock lock = [Console lock];
+    UInt64 all = count > 0 ? (UInt64)count : 0;
+    UInt64 far = [lock hold:^{ return [Console take:address done:0 count:all]; }];
+    while ((far & WAITS) != 0) {
+        [Processes sleep];
+        UInt64 done = far & FAR;
+        far = [lock hold:^{ return [Console take:address done:done count:all]; }];
+    }
+    return far == NO_USE ? -1 : (Int64)far;
+}
+
++ (void)interrupted
+{
+    [Serial interrupted];
+    Lock lock = [Console lock];
+    UInt64 letter = [Serial take];
+    while (letter != NO_LETTER) {
+        UInt64 typed = letter;
+        [lock hold:^{ return [Console type:typed]; }];
+        letter = [Serial take];
+    }
+}
+
+@end
