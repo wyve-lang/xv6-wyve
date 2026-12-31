@@ -8,6 +8,7 @@
 #include "fs.h"
 #include "sleeplock.h"
 #include "file.h"
+#include "buf.h"
 #include "defs.h"
 
 // wyve/Pages.wyv
@@ -406,4 +407,98 @@ int
 piperead(struct pipe *pi, uint64 addr, int n)
 {
   return Pipes_read_to_count_((uint64)pi, addr, n);
+}
+
+// wyve/Blocks.wyv
+_Static_assert(__builtin_offsetof(struct buf, dev) == 8 && __builtin_offsetof(struct buf, blockno) == 12 &&
+                   __builtin_offsetof(struct buf, lock) == 16 && __builtin_offsetof(struct buf, refcnt) == 64 &&
+                   __builtin_offsetof(struct buf, prev) == 72 && __builtin_offsetof(struct buf, next) == 80, "struct buf");
+
+void Blocks_start(void);
+uint64 Blocks_take_of_(uint64, uint64);
+void Blocks_write_(uint64);
+void Blocks_give_(uint64);
+void Blocks_keep_(uint64);
+void Blocks_release_(uint64);
+
+static struct spinlock blocks;
+static struct buf block[NBUF], block_ends;
+
+uint64
+blocks_lock(void)
+{
+  return (uint64)&blocks;
+}
+
+uint64
+blocks_ends(void)
+{
+  return (uint64)&block_ends;
+}
+
+uint64
+blocks_place(uint64 i)
+{
+  return (uint64)&block[i];
+}
+
+uint64
+blocks_count(void)
+{
+  return NBUF;
+}
+
+uint64
+blocks_name(void)
+{
+  return (uint64)"buffer";
+}
+
+void
+blocks_move(uint64 b, _Bool writing)
+{
+  virtio_disk_rw((struct buf *)b, writing);
+}
+
+void
+blocks_panic(uint64 reason)
+{
+  static char *why[] = {"bget: no buffers", "bwrite", "brelse"};
+  panic(why[reason]);
+}
+
+void
+binit(void)
+{
+  Blocks_start();
+}
+
+struct buf *
+bread(uint dev, uint blockno)
+{
+  return (struct buf *)Blocks_take_of_(blockno, dev);
+}
+
+void
+bwrite(struct buf *b)
+{
+  Blocks_write_((uint64)b);
+}
+
+void
+brelse(struct buf *b)
+{
+  Blocks_give_((uint64)b);
+}
+
+void
+bpin(struct buf *b)
+{
+  Blocks_keep_((uint64)b);
+}
+
+void
+bunpin(struct buf *b)
+{
+  Blocks_release_((uint64)b);
 }
