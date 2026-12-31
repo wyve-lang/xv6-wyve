@@ -34,12 +34,16 @@ so nobody can forget to give it back.
 
 ## Build it and test it
 
-It needs `wyvec` from the branch `develop` of Wyve, clang, and what xv6 needs: QEMU for RISC-V and the GNU tools for it.
+It needs `wyvec` 0.7.0 or later, clang, and what xv6 needs: QEMU for RISC-V and the GNU tools for it.
 
 ```console
 $ make qemu
 $ ./test-xv6.py -q usertests
+$ wyvec run tests/disk.wyv -- fs.img
 ```
+
+The last one looks at the disk from outside, with the machine off: whether the blocks that are marked as used are those that files have, and each
+file is in as many folders as it says. `usertests` do not see all of that. It is written in Wyve, too.
 
 All of xv6's tests pass, as they do with the kernel in C: `usertests`, `crash` and `log`, in QEMU with three processors. They are run by hand:
 there is no CI yet, as the one that xv6 has knows nothing of `wyvec`. It has not been run on a real board.
