@@ -15,4 +15,5 @@
 #import "SleepLocks.wyv"
 #import "Space.wyv"
 #import "Tables.wyv"
+#import "Traps.wyv"
 #import "Turns.wyv"
