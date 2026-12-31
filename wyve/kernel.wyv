@@ -1,2 +1,3 @@
 // The part of the kernel that is written in Wyve.
 #import "Pages.wyv"
+#import "Tables.wyv"

@@ -57,3 +57,175 @@ kalloc(void)
 {
   return (void *)Pages_take();
 }
+
+// wyve/Tables.wyv. Only numbers of 64 bits and bools go from one side to the other: how one of 32 bits is passed on RISC-V is not
+// something that wyvec knows yet.
+uint64 Tables_entryIn_for_making_(uint64, uint64, _Bool);
+uint64 Tables_memoryIn_for_(uint64, uint64);
+_Bool Tables_has_address_(uint64, uint64);
+_Bool Tables_map_size_to_in_with_(uint64, uint64, uint64, uint64, uint64);
+void Tables_unmap_pages_in_giving_(uint64, uint64, uint64, _Bool);
+void Tables_close_in_(uint64, uint64);
+uint64 Tables_empty(void);
+uint64 Tables_grow_from_to_with_(uint64, uint64, uint64, uint64);
+uint64 Tables_shrink_from_to_(uint64, uint64, uint64);
+_Bool Tables_copy_to_size_(uint64, uint64, uint64);
+void Tables_give_size_(uint64, uint64);
+uint64 Tables_missing_in_size_(uint64, uint64, uint64);
+_Bool Tables_to_in_size_from_count_(uint64, uint64, uint64, uint64, uint64);
+_Bool Tables_from_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
+_Bool Tables_textFrom_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
+void Tables_mapKernel_to_size_in_with_(uint64, uint64, uint64, uint64, uint64);
+uint64 Tables_kernel(void);
+
+extern char etext[];      // the end of the kernel's code, from kernel.ld
+extern char trampoline[]; // trampoline.S
+
+pagetable_t kernel_pagetable;
+
+uint64
+kernel_text_end(void)
+{
+  return (uint64)etext;
+}
+
+uint64
+kernel_trampoline(void)
+{
+  return (uint64)trampoline;
+}
+
+void
+kernel_move(uint64 to, uint64 from, uint64 n)
+{
+  memmove((void *)to, (void *)from, n);
+}
+
+void
+tables_panic(uint64 reason)
+{
+  static char *why[] = {
+      "walk",
+      "mappages: va not aligned",
+      "mappages: size not aligned",
+      "mappages: size",
+      "mappages: remap",
+      "uvmunmap: not aligned",
+      "freewalk: leaf",
+      "uvmclear",
+      "kvmmap",
+  };
+  panic(why[reason]);
+}
+
+void
+kvminit(void)
+{
+  kernel_pagetable = (pagetable_t)Tables_kernel();
+  proc_mapstacks(kernel_pagetable);
+}
+
+void
+kvminithart(void)
+{
+  // what was written to the tables has to be there first, and what the processor remembers of old ones has to go
+  sfence_vma();
+  w_satp(MAKE_SATP(kernel_pagetable));
+  sfence_vma();
+}
+
+void
+kvmmap(pagetable_t t, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  Tables_mapKernel_to_size_in_with_(va, pa, sz, (uint64)t, perm);
+}
+
+pte_t *
+walk(pagetable_t t, uint64 va, int alloc)
+{
+  return (pte_t *)Tables_entryIn_for_making_((uint64)t, va, alloc != 0);
+}
+
+uint64
+walkaddr(pagetable_t t, uint64 va)
+{
+  return Tables_memoryIn_for_((uint64)t, va);
+}
+
+int
+mappages(pagetable_t t, uint64 va, uint64 size, uint64 pa, int perm)
+{
+  return Tables_map_size_to_in_with_(va, size, pa, (uint64)t, perm) ? 0 : -1;
+}
+
+pagetable_t
+uvmcreate(void)
+{
+  return (pagetable_t)Tables_empty();
+}
+
+void
+uvmunmap(pagetable_t t, uint64 va, uint64 npages, int do_free)
+{
+  Tables_unmap_pages_in_giving_(va, npages, (uint64)t, do_free != 0);
+}
+
+uint64
+uvmalloc(pagetable_t t, uint64 oldsz, uint64 newsz, int xperm)
+{
+  return Tables_grow_from_to_with_((uint64)t, oldsz, newsz, xperm);
+}
+
+uint64
+uvmdealloc(pagetable_t t, uint64 oldsz, uint64 newsz)
+{
+  return Tables_shrink_from_to_((uint64)t, oldsz, newsz);
+}
+
+int
+uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
+{
+  return Tables_copy_to_size_((uint64)old, (uint64)new, sz) ? 0 : -1;
+}
+
+void
+uvmfree(pagetable_t t, uint64 sz)
+{
+  Tables_give_size_((uint64)t, sz);
+}
+
+void
+uvmclear(pagetable_t t, uint64 va)
+{
+  Tables_close_in_(va, (uint64)t);
+}
+
+int
+copyout(pagetable_t t, uint64 psz, uint64 dstva, char *src, uint64 len)
+{
+  return Tables_to_in_size_from_count_(dstva, (uint64)t, psz, (uint64)src, len) ? 0 : -1;
+}
+
+int
+copyin(pagetable_t t, uint64 psz, char *dst, uint64 srcva, uint64 len)
+{
+  return Tables_from_in_size_to_count_(srcva, (uint64)t, psz, (uint64)dst, len) ? 0 : -1;
+}
+
+int
+copyinstr(pagetable_t t, uint64 psz, char *dst, uint64 srcva, uint64 max)
+{
+  return Tables_textFrom_in_size_to_count_(srcva, (uint64)t, psz, (uint64)dst, max) ? 0 : -1;
+}
+
+uint64
+vmfault(pagetable_t t, uint64 psz, uint64 va, int read)
+{
+  return Tables_missing_in_size_(va, (uint64)t, psz);
+}
+
+int
+ismapped(pagetable_t t, uint64 va)
+{
+  return Tables_has_address_((uint64)t, va);
+}

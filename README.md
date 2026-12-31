@@ -4,11 +4,12 @@
 [Wyve](https://github.com/wyve-lang/wyve), one file at a time. After each file it still has to pass xv6's own tests, `usertests`, and
 the programs that run on it stay in C as they are.
 
-**The kernel is still C, except for one file.**
+**Most of the kernel is still C.**
 
 | In Wyve | In place of |
 |---|---|
 | [`wyve/Pages.wyv`](wyve/Pages.wyv): hands out pages of memory | `kernel/kalloc.c` |
+| [`wyve/Tables.wyv`](wyve/Tables.wyv): page tables, and what is copied from and to a process | `kernel/vm.c` |
 
 `kernel/wyve.c` has the names by which the two sides call each other. It gets smaller again as more of the kernel is in Wyve.
 
@@ -21,7 +22,8 @@ $ make qemu
 $ ./test-xv6.py -q usertests
 ```
 
-There is no CI yet: the one that xv6 has knows nothing of `wyvec`. So far the quick tests have been run, `usertests -q`, in QEMU with three processors. It has not been run on a real board.
+All of xv6's tests pass, as they do with the kernel in C: `usertests`, `crash` and `log`, in QEMU with three processors. They are run by hand:
+there is no CI yet, as the one that xv6 has knows nothing of `wyvec`. It has not been run on a real board.
 
 ## What it is for
 
