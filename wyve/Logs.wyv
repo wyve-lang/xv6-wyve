@@ -202,7 +202,7 @@ const UInt64 MOST_OF_A_CALL = 10;
     UInt64 calls = words.calls;
     // each call that is at work may still need its whole room
     if (words.isWriting != 0 || [[log header] blockCount] + (calls + 1) * MOST_OF_A_CALL > LOG_ROOM) {
-        [Process prepareToWaitFor:log.place];
+        [Processes prepareToWaitFor:log.place];
         return 0;
     }
     words.calls = calls + 1;
@@ -221,7 +221,7 @@ const UInt64 MOST_OF_A_CALL = 10;
         words.isWriting = 1;
         return 1;
     }
-    [Process wakeAllFor:log.place];         // there may be room for another one now
+    [Processes wakeAllFor:log.place];         // there may be room for another one now
     return 0;
 }
 
@@ -231,7 +231,7 @@ const UInt64 MOST_OF_A_CALL = 10;
     LogWords *words = [LogWords at:log.place];
     words.isWriting = 0;
     words.writes = words.writes + 1;
-    [Process wakeAllFor:log.place];
+    [Processes wakeAllFor:log.place];
     return 0;
 }
 
@@ -266,14 +266,14 @@ const UInt64 MOST_OF_A_CALL = 10;
     DiskLog log = [DiskLog only];
     LogWords *words = [LogWords at:log.place];
     if (words.writes >= write) { return 1; }
-    [Process prepareToWaitFor:log.place];
+    [Processes prepareToWaitFor:log.place];
     return 0;
 }
 
 + (void)beginCall
 {
     Lock lock = [[DiskLog only] lock];
-    while ([lock hold:^{ return [Logs addCall]; }] == 0) { [Process sleep]; }
+    while ([lock hold:^{ return [Logs addCall]; }] == 0) { [Processes sleep]; }
 }
 
 + (void)endCall
@@ -299,7 +299,7 @@ const UInt64 MOST_OF_A_CALL = 10;
 {
     Lock lock = [[DiskLog only] lock];
     UInt64 write = [lock hold:^{ return [Logs nextWrite]; }];
-    while ([lock hold:^{ return [Logs hasWritten:write]; }] == 0) { [Process sleep]; }
+    while ([lock hold:^{ return [Logs hasWritten:write]; }] == 0) { [Processes sleep]; }
 }
 
 @end

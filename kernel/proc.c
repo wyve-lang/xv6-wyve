@@ -496,17 +496,6 @@ sched(void)
   mycpu()->intena = intena;
 }
 
-// Give up the CPU for one scheduling round.
-void
-yield(void)
-{
-  struct proc *p = myproc();
-  acquire(&p->lock);
-  p->state = RUNNABLE;
-  sched();
-  release(&p->lock);
-}
-
 // A fork child's very first scheduling by scheduler()
 // will swtch to forkret.
 void
@@ -540,104 +529,6 @@ forkret(void)
   uint64 satp = MAKE_SATP(p->pagetable);
   uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
   ((void (*)(uint64))trampoline_userret)(satp);
-}
-
-// Register current process as waiting for wakeups on chan.
-void
-sleep_prepare(void *chan)
-{
-  struct proc *p = myproc();
-
-  acquire(&p->lock);
-  if (chan == 0)
-    panic("sleep_prepare: zero chan");
-  p->chan = chan;
-  release(&p->lock);
-}
-
-// Put the thread to sleep.  Assumes sleep_prepare() was called before.
-// If the channel registered by sleep_prepare() has been woken up in
-// the meantime, do not go to sleep, and instead return immediately.
-void
-sleep(void)
-{
-  struct proc *p = myproc();
-
-  acquire(&p->lock);
-  if (p->chan != 0) {
-    p->state = SLEEPING;
-    sched();
-  }
-  release(&p->lock);
-}
-
-// Wake up all processes sleeping on channel chan.
-void
-wakeup(void *chan)
-{
-  struct proc *p;
-
-  for (p = proc; p < &proc[NPROC]; p++) {
-    acquire(&p->lock);
-    if (p->chan == chan) {
-      // If the process is waiting for wakeups on this channel,
-      // signal that the wakeup happened by clearing p->chan.
-      p->chan = 0;
-
-      // If this waiting process has gotten so far as to actually
-      // go to sleep, also set it back to RUNNING.
-      if (p->state == SLEEPING) {
-        p->state = RUNNABLE;
-      }
-    }
-    release(&p->lock);
-  }
-}
-
-// Kill the process with the given pid.
-// The victim won't exit until it tries to return
-// to user space (see usertrap() in trap.c).
-int
-kkill(int pid)
-{
-  struct proc *p;
-
-  if (pid == 0)
-    return -1;
-
-  for (p = proc; p < &proc[NPROC]; p++) {
-    acquire(&p->lock);
-    if (p->pid == pid) {
-      p->killed = 1;
-      if (p->state == SLEEPING) {
-        // Wake process from sleep().
-        p->state = RUNNABLE;
-      }
-      release(&p->lock);
-      return 0;
-    }
-    release(&p->lock);
-  }
-  return -1;
-}
-
-void
-setkilled(struct proc *p)
-{
-  acquire(&p->lock);
-  p->killed = 1;
-  release(&p->lock);
-}
-
-int
-killed(struct proc *p)
-{
-  int k;
-
-  acquire(&p->lock);
-  k = p->killed;
-  release(&p->lock);
-  return k;
 }
 
 // Copy to either a user address, or kernel address,
