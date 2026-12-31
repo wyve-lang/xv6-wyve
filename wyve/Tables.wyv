@@ -1,0 +1,330 @@
+// Page tables: which memory a process sees, and under what address. In place of xv6's `vm.c`.
+//
+// A table is a page of 512 entries of 8 bytes. There are three levels, and an address has 9 bits for the entry in each and 12 for the byte
+// in its page. An entry has the place of the next table, or of the memory itself, and what may be done with it.
+#import "Pages.wyv"
+
+/// What stays in C for now, and what the linker knows.
+@interface Machine : CLibrary
+@symbol("kernel_text_end")
++ (UInt64)textEnd;
+@symbol("kernel_trampoline")
++ (UInt64)trampoline;
+/// As xv6's `memmove`
+@symbol("kernel_move")
++ (void)to:(UInt64)to from:(UInt64)from count:(UInt64)count;
+/// Stops everything, and says why: the texts are in kernel/wyve.c
+@symbol("tables_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 NO_SUCH_ADDRESS = 0;
+const UInt64 ADDRESS_IN_A_PAGE = 1;
+const UInt64 SIZE_IN_A_PAGE = 2;
+const UInt64 SIZE_OF_NOTHING = 3;
+const UInt64 THERE_ALREADY = 4;
+const UInt64 UNMAPPED_IN_A_PAGE = 5;
+const UInt64 STILL_MAPPED = 6;
+const UInt64 NOTHING_TO_CLEAR = 7;
+const UInt64 NO_ROOM_FOR_KERNEL = 8;
+
+/// One more than the last address there is
+const UInt64 END = 1 << 38;
+
+const UInt64 VALID = 1;
+const UInt64 READS = 2;
+const UInt64 WRITES = 4;
+const UInt64 RUNS = 8;
+const UInt64 USER = 16;
+
+@interface Entry : Device
+@property UInt64 value;
+@end
+
+@interface Letter : Device
+@property Byte value;
+@end
+
+@interface Tables
+/// The memory or the table that an entry has.
++ (UInt64)placeIn:(UInt64)entry;
++ (UInt64)up:(UInt64)address;
+/// Where the entry for `address` is, or 0. `making`: with the tables on the way there, if there are pages left.
++ (UInt64)entryIn:(UInt64)table for:(UInt64)address making:(BOOL)making;
+/// The memory of a process at `address`, or 0.
++ (UInt64)memoryIn:(UInt64)table for:(UInt64)address;
++ (BOOL)has:(UInt64)table address:(UInt64)address;
+/// `NO` if there was no page left for a table.
++ (BOOL)map:(UInt64)address size:(UInt64)size to:(UInt64)place in:(UInt64)table with:(UInt64)flags;
++ (void)unmap:(UInt64)address pages:(UInt64)pages in:(UInt64)table giving:(BOOL)giving;
++ (void)close:(UInt64)address in:(UInt64)table;
+
++ (UInt64)empty;
+/// The new size, or 0 if there was not enough.
++ (UInt64)grow:(UInt64)table from:(UInt64)from to:(UInt64)to with:(UInt64)flags;
++ (UInt64)shrink:(UInt64)table from:(UInt64)from to:(UInt64)to;
++ (BOOL)copy:(UInt64)from to:(UInt64)to size:(UInt64)size;
++ (void)giveTables:(UInt64)table;
++ (void)give:(UInt64)table size:(UInt64)size;
+/// The memory for an address that a process has asked for and never used: it is taken now. 0 if there is none for it.
++ (UInt64)missing:(UInt64)address in:(UInt64)table size:(UInt64)size;
+
++ (BOOL)to:(UInt64)address in:(UInt64)table size:(UInt64)size from:(UInt64)from count:(UInt64)count;
++ (BOOL)from:(UInt64)address in:(UInt64)table size:(UInt64)size to:(UInt64)to count:(UInt64)count;
+/// Up to the first byte that is 0, which has to come before `count`.
++ (BOOL)textFrom:(UInt64)address in:(UInt64)table size:(UInt64)size to:(UInt64)to count:(UInt64)count;
+
++ (void)mapKernel:(UInt64)address to:(UInt64)place size:(UInt64)size in:(UInt64)table with:(UInt64)flags;
++ (UInt64)kernel;
+@end
+
+@implementation Tables
+
++ (UInt64)placeIn:(UInt64)entry { return (entry >> 10) << 12; }
+
++ (UInt64)up:(UInt64)address { return (address + PAGE - 1) / PAGE * PAGE; }
+
++ (UInt64)entryIn:(UInt64)table for:(UInt64)address making:(BOOL)making
+{
+    if (address >= END) { [Machine stopFor:NO_SUCH_ADDRESS]; }
+    UInt64 at = table;
+    for (UInt64 shift = 30; shift > 12; shift -= 9) {
+        Entry *entry = [Entry at:at + ((address >> shift) & 511) * 8];
+        UInt64 has = entry.value;
+        if ((has & VALID) != 0) {
+            at = [Tables placeIn:has];
+        } else {
+            if (!making) { return 0; }
+            at = [Tables empty];
+            if (at == 0) { return 0; }
+            entry.value = (at >> 12) << 10 | VALID;
+        }
+    }
+    return at + ((address >> 12) & 511) * 8;
+}
+
++ (UInt64)memoryIn:(UInt64)table for:(UInt64)address
+{
+    if (address >= END) { return 0; }
+    UInt64 place = [Tables entryIn:table for:address making:NO];
+    if (place == 0) { return 0; }
+    Entry *entry = [Entry at:place];
+    UInt64 has = entry.value;
+    return (has & VALID) != 0 && (has & USER) != 0 ? [Tables placeIn:has] : 0;
+}
+
++ (BOOL)has:(UInt64)table address:(UInt64)address
+{
+    UInt64 place = [Tables entryIn:table for:address making:NO];
+    if (place == 0) { return NO; }
+    Entry *entry = [Entry at:place];
+    return (entry.value & VALID) != 0;
+}
+
++ (BOOL)map:(UInt64)address size:(UInt64)size to:(UInt64)place in:(UInt64)table with:(UInt64)flags
+{
+    if (address % PAGE != 0) { [Machine stopFor:ADDRESS_IN_A_PAGE]; }
+    if (size % PAGE != 0) { [Machine stopFor:SIZE_IN_A_PAGE]; }
+    if (size == 0) { [Machine stopFor:SIZE_OF_NOTHING]; }
+    for (UInt64 done = 0; done < size; done += PAGE) {
+        UInt64 at = [Tables entryIn:table for:address + done making:YES];
+        if (at == 0) { return NO; }
+        Entry *entry = [Entry at:at];
+        if ((entry.value & VALID) != 0) { [Machine stopFor:THERE_ALREADY]; }
+        entry.value = ((place + done) >> 12) << 10 | flags | VALID;
+    }
+    return YES;
+}
+
++ (void)unmap:(UInt64)address pages:(UInt64)pages in:(UInt64)table giving:(BOOL)giving
+{
+    if (address % PAGE != 0) { [Machine stopFor:UNMAPPED_IN_A_PAGE]; }
+    for (UInt64 i = 0; i < pages; i++) {
+        UInt64 at = [Tables entryIn:table for:address + i * PAGE making:NO];
+        // a process may have asked for memory that it never used
+        if (at == 0) { continue; }
+        Entry *entry = [Entry at:at];
+        UInt64 has = entry.value;
+        if ((has & VALID) == 0) { continue; }
+        if (giving) { [Pages give:[Tables placeIn:has]]; }
+        entry.value = 0;
+    }
+}
+
++ (void)close:(UInt64)address in:(UInt64)table
+{
+    UInt64 at = [Tables entryIn:table for:address making:NO];
+    if (at == 0) { [Machine stopFor:NOTHING_TO_CLEAR]; }
+    Entry *entry = [Entry at:at];
+    UInt64 has = entry.value;
+    entry.value = has & ~USER;
+}
+
++ (UInt64)empty
+{
+    UInt64 table = [Pages take];
+    if (table != 0) { [Pages fill:table with:0]; }
+    return table;
+}
+
++ (UInt64)grow:(UInt64)table from:(UInt64)from to:(UInt64)to with:(UInt64)flags
+{
+    if (to < from) { return from; }
+    UInt64 start = [Tables up:from];
+    for (UInt64 a = start; a < to; a += PAGE) {
+        UInt64 page = [Tables empty];
+        if (page != 0) {
+            if ([Tables map:a size:PAGE to:page in:table with:READS | USER | flags]) { continue; }
+            [Pages give:page];
+        }
+        [Tables shrink:table from:a to:start];
+        return 0;
+    }
+    return to;
+}
+
++ (UInt64)shrink:(UInt64)table from:(UInt64)from to:(UInt64)to
+{
+    if (to >= from) { return from; }
+    UInt64 first = [Tables up:to];
+    UInt64 end = [Tables up:from];
+    if (first < end) { [Tables unmap:first pages:(end - first) / PAGE in:table giving:YES]; }
+    return to;
+}
+
++ (BOOL)copy:(UInt64)from to:(UInt64)to size:(UInt64)size
+{
+    for (UInt64 a = 0; a < size; a += PAGE) {
+        UInt64 at = [Tables entryIn:from for:a making:NO];
+        if (at == 0) { continue; }
+        Entry *entry = [Entry at:at];
+        UInt64 has = entry.value;
+        if ((has & VALID) == 0) { continue; }
+        UInt64 page = [Pages take];
+        if (page != 0) {
+            [Machine to:page from:[Tables placeIn:has] count:PAGE];
+            if ([Tables map:a size:PAGE to:page in:to with:has & 1023]) { continue; }
+            [Pages give:page];
+        }
+        [Tables unmap:0 pages:a / PAGE in:to giving:YES];
+        return NO;
+    }
+    return YES;
+}
+
+/// All memory has to be out of it already.
++ (void)giveTables:(UInt64)table
+{
+    for (UInt64 i = 0; i < 512; i++) {
+        Entry *entry = [Entry at:table + i * 8];
+        UInt64 has = entry.value;
+        if ((has & VALID) == 0) { continue; }
+        if ((has & (READS | WRITES | RUNS)) != 0) { [Machine stopFor:STILL_MAPPED]; }
+        [Tables giveTables:[Tables placeIn:has]];
+        entry.value = 0;
+    }
+    [Pages give:table];
+}
+
++ (void)give:(UInt64)table size:(UInt64)size
+{
+    if (size > 0) { [Tables unmap:0 pages:[Tables up:size] / PAGE in:table giving:YES]; }
+    [Tables giveTables:table];
+}
+
++ (UInt64)missing:(UInt64)address in:(UInt64)table size:(UInt64)size
+{
+    if (address >= size) { return 0; }
+    UInt64 start = address / PAGE * PAGE;
+    if ([Tables has:table address:start]) { return 0; }
+    UInt64 page = [Tables empty];
+    if (page == 0) { return 0; }
+    if (![Tables map:start size:PAGE to:page in:table with:READS | WRITES | USER]) {
+        [Pages give:page];
+        return 0;
+    }
+    return page;
+}
+
++ (BOOL)to:(UInt64)address in:(UInt64)table size:(UInt64)size from:(UInt64)from count:(UInt64)count
+{
+    UInt64 done = 0;
+    while (done < count) {
+        // whatever a process says is an address comes here, so it is looked at before anything is added to it
+        if (address >= END || done >= END - address) { return NO; }
+        UInt64 a = address + done;
+        UInt64 start = a / PAGE * PAGE;
+        UInt64 page = [Tables memoryIn:table for:start];
+        if (page == 0) { page = [Tables missing:start in:table size:size]; }
+        if (page == 0) { return NO; }
+        // the text of a program is only there to read
+        Entry *entry = [Entry at:[Tables entryIn:table for:start making:NO]];
+        if ((entry.value & WRITES) == 0) { return NO; }
+        UInt64 n = MIN(PAGE - (a - start), count - done);
+        [Machine to:page + (a - start) from:from + done count:n];
+        done += n;
+    }
+    return YES;
+}
+
++ (BOOL)from:(UInt64)address in:(UInt64)table size:(UInt64)size to:(UInt64)to count:(UInt64)count
+{
+    UInt64 done = 0;
+    while (done < count) {
+        if (address >= END || done >= END - address) { return NO; }
+        UInt64 a = address + done;
+        UInt64 start = a / PAGE * PAGE;
+        UInt64 page = [Tables memoryIn:table for:start];
+        if (page == 0) { page = [Tables missing:start in:table size:size]; }
+        if (page == 0) { return NO; }
+        UInt64 n = MIN(PAGE - (a - start), count - done);
+        [Machine to:to + done from:page + (a - start) count:n];
+        done += n;
+    }
+    return YES;
+}
+
++ (BOOL)textFrom:(UInt64)address in:(UInt64)table size:(UInt64)size to:(UInt64)to count:(UInt64)count
+{
+    UInt64 done = 0;
+    while (done < count) {
+        if (address >= END || done >= END - address) { return NO; }
+        UInt64 a = address + done;
+        UInt64 start = a / PAGE * PAGE;
+        UInt64 page = [Tables memoryIn:table for:start];
+        if (page == 0) { page = [Tables missing:start in:table size:size]; }
+        if (page == 0) { return NO; }
+        UInt64 n = MIN(PAGE - (a - start), count - done);
+        for (UInt64 i = 0; i < n; i++) {
+            Letter *from = [Letter at:page + (a - start) + i];
+            Letter *into = [Letter at:to + done + i];
+            Byte letter = from.value;
+            into.value = letter;
+            if (letter == 0) { return YES; }
+        }
+        done += n;
+    }
+    return NO;
+}
+
++ (void)mapKernel:(UInt64)address to:(UInt64)place size:(UInt64)size in:(UInt64)table with:(UInt64)flags
+{
+    if (![Tables map:address size:size to:place in:table with:flags]) { [Machine stopFor:NO_ROOM_FOR_KERNEL]; }
+}
+
+/// What the kernel sees: the devices and all memory where it is, its own text only to read and to run, and the trampoline at the very end.
++ (UInt64)kernel
+{
+    UInt64 table = [Tables empty];
+    UInt64 start = 0x80000000;
+    UInt64 textEnd = [Machine textEnd];
+    [Tables mapKernel:0x10000000 to:0x10000000 size:PAGE in:table with:READS | WRITES];             // the serial port
+    [Tables mapKernel:0x10001000 to:0x10001000 size:PAGE in:table with:READS | WRITES];             // the disk
+    [Tables mapKernel:0x0C000000 to:0x0C000000 size:0x4000000 in:table with:READS | WRITES];        // who gets which interrupt
+    [Tables mapKernel:start to:start size:textEnd - start in:table with:READS | RUNS];
+    [Tables mapKernel:textEnd to:textEnd size:TOP - textEnd in:table with:READS | WRITES];
+    [Tables mapKernel:END - PAGE to:[Machine trampoline] size:PAGE in:table with:READS | RUNS];
+    return table;
+}
+
+@end
