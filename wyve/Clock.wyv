@@ -1,0 +1,85 @@
+// The time since the start, in tenths of a second or so, and how a process waits for it to pass. In place of what xv6's `trap.c` and
+// `sysproc.c` have for that.
+#import "Locks.wyv"
+#import "Processes.wyv"
+
+@interface ClockMemory : CLibrary
+@symbol("clock_place")
++ (UInt64)place;
+@symbol("clock_name")
++ (UInt64)name;
+@end
+
+@interface ClockWords : Device
+@offset(24)
+@property UInt64 ticks;
+@end
+
+/// What one look at the clock found
+const UInt64 NOT_YET = 0;
+const UInt64 IT_IS_TIME = 1;
+const UInt64 WAS_KILLED = 2;
+
+@interface Clock
++ (void)start;
+/// One processor calls this with each interrupt of its timer.
++ (void)tick;
++ (UInt64)now;
+/// `NO` if somebody asked the process to end meanwhile.
++ (BOOL)waitFor:(UInt64)ticks;
+@end
+
+@implementation Clock
+
++ (Lock)lock { return (Lock){.place = [ClockMemory place]}; }
+
++ (void)start { [Locks start:[Clock lock] named:[ClockMemory name]]; }
+
+/// Only for who has the lock, as the next two.
++ (UInt64)add
+{
+    ClockWords *words = [ClockWords at:[ClockMemory place]];
+    words.ticks = words.ticks + 1;
+    [Processes wakeAllFor:[ClockMemory place]];
+    return 0;
+}
+
++ (UInt64)look
+{
+    ClockWords *words = [ClockWords at:[ClockMemory place]];
+    return words.ticks;
+}
+
++ (UInt64)lookFor:(UInt64)end
+{
+    if ([Clock look] >= end) { return IT_IS_TIME; }
+    if ([[Process running] isKilled]) { return WAS_KILLED; }
+    [Processes prepareToWaitFor:[ClockMemory place]];
+    return NOT_YET;
+}
+
++ (void)tick
+{
+    Lock lock = [Clock lock];
+    [lock hold:^{ return [Clock add]; }];
+}
+
++ (UInt64)now
+{
+    Lock lock = [Clock lock];
+    return [lock hold:^{ return [Clock look]; }];
+}
+
++ (BOOL)waitFor:(UInt64)ticks
+{
+    UInt64 end = [Clock now] + ticks;
+    Lock lock = [Clock lock];
+    UInt64 found = [lock hold:^{ return [Clock lookFor:end]; }];
+    while (found == NOT_YET) {
+        [Processes sleep];
+        found = [lock hold:^{ return [Clock lookFor:end]; }];
+    }
+    return found == IT_IS_TIME;
+}
+
+@end

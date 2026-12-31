@@ -62,6 +62,19 @@ const UInt32 IS_RUNNING = 4;
 @property UInt64 process;
 @end
 
+/// The page with the registers of a process has room behind them that only the kernel sees, and only for this process. What a call has to put
+/// somewhere for a moment goes there. This is where the room begins in the page, and what is where in it:
+const UInt64 CALL_ROOM = 1024;
+const UInt64 PATH = 128;
+const UInt64 FIRST_PATH = 0;
+const UInt64 SECOND_PATH = 128;
+const UInt64 PROGRAM_ARGUMENTS = 256;       // the places of up to `MOST_ARGUMENTS` texts, and a 0
+const UInt64 MOST_ARGUMENTS = 32;
+const UInt64 FEW_BYTES = 512;
+const UInt64 PROGRAM_HEADER = 640;
+const UInt64 PROGRAM_PART = 704;
+const UInt64 PROGRAM_PLACES = 768;          // as many places again
+
 /// A process, by its `struct proc`.
 @interface Process : Struct
 @property (readonly) UInt64 place;
@@ -74,6 +87,8 @@ const UInt32 IS_RUNNING = 4;
 /// Only for the process itself, as the size
 - (Table)table;
 - (UInt64)size;
+/// Room for what the kernel has to put somewhere for a moment
+- (Bytes)roomAt:(UInt64)offset;
 @end
 
 @interface Processes
@@ -131,6 +146,12 @@ const UInt32 IS_RUNNING = 4;
 {
     ProcessOwnWords *words = [ProcessOwnWords at:self.place];
     return words.size;
+}
+
+- (Bytes)roomAt:(UInt64)offset
+{
+    ProcessOwnWords *words = [ProcessOwnWords at:self.place];
+    return (Bytes){.place = words.frame + CALL_ROOM + offset};
 }
 
 @end

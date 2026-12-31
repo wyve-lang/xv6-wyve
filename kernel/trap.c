@@ -6,9 +6,6 @@
 #include "proc.h"
 #include "defs.h"
 
-struct spinlock tickslock;
-uint ticks;
-
 extern char trampoline[], uservec[];
 
 // in kernelvec.S, calls kerneltrap().
@@ -16,10 +13,14 @@ void kernelvec();
 
 extern int devintr();
 
+// wyve/Clock.wyv
+void Clock_start(void);
+void Clock_tick(void);
+
 void
 trapinit(void)
 {
-  initlock(&tickslock, "time");
+  Clock_start();
 }
 
 // set up to take exceptions and traps while in the kernel.
@@ -167,10 +168,7 @@ void
 clockintr()
 {
   if (cpuid() == 0) {
-    acquire(&tickslock);
-    ticks++;
-    wakeup(&ticks);
-    release(&tickslock);
+    Clock_tick();
   }
 
   // ask for the next timer interrupt. this also clears

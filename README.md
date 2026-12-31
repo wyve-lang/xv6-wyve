@@ -4,7 +4,7 @@
 [Wyve](https://github.com/wyve-lang/wyve), one file at a time. After each file it still has to pass xv6's own tests, `usertests`, and
 the programs that run on it stay in C as they are.
 
-What is still C: the way into the kernel for system calls and interrupts, the start of a program, and the devices.
+What is still C: the way into the kernel for system calls and interrupts, the start of the kernel, and the devices.
 
 | In Wyve | In place of |
 |---|---|
@@ -22,7 +22,9 @@ What is still C: the way into the kernel for system calls and interrupts, the st
 | [`wyve/Inodes.wyv`](wyve/Inodes.wyv): files without their names, and what is in them | another part of it |
 | [`wyve/Folders.wyv`](wyve/Folders.wyv): folders and paths | the rest of it |
 | [`wyve/Files.wyv`](wyve/Files.wyv): open files | `kernel/file.c` |
-| [`wyve/Calls.wyv`](wyve/Calls.wyv): the system calls for files, folders and pipes, and `exec` | `kernel/sysfile.c` |
+| [`wyve/Calls.wyv`](wyve/Calls.wyv): the system calls | `kernel/syscall.c`, `kernel/sysfile.c`, `kernel/sysproc.c` |
+| [`wyve/Programs.wyv`](wyve/Programs.wyv): how a program from the disk begins | `kernel/exec.c` |
+| [`wyve/Clock.wyv`](wyve/Clock.wyv): the time, and waiting for it to pass | a part of `kernel/trap.c` |
 
 **Kinds of addresses do not mix.** In C most of them are a `uint64`. Here a page of memory, an address of a process, a table, bytes of the kernel
 and a lock are each a struct with one number, which costs nothing, and passing one for another does not compile. A lock is held around the work,

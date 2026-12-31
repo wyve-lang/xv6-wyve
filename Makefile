@@ -16,9 +16,6 @@ OBJS = \
   $K/swtch.o \
   $K/trampoline.o \
   $K/trap.o \
-  $K/syscall.o \
-  $K/sysproc.o \
-  $K/exec.o \
   $K/kernelvec.o \
   $K/plic.o \
   $K/virtio_disk.o
