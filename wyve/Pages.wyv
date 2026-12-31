@@ -32,6 +32,8 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
 - (void)setHalf:(UInt64)value at:(UInt64)offset;
 - (UInt64)numberAt:(UInt64)offset;
 - (void)setNumber:(UInt64)value at:(UInt64)offset;
+/// 64 bits, also at a place that only 4 divides
+- (UInt64)longAt:(UInt64)offset;
 @end
 
 @interface ByteWord : Device
@@ -109,6 +111,8 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
     NumberWord *word = [NumberWord at:self.place + offset];
     return word.value;
 }
+
+- (UInt64)longAt:(UInt64)offset { return [self numberAt:offset] | [self numberAt:offset + 4] << 32; }
 
 - (void)setNumber:(UInt64)value at:(UInt64)offset
 {

@@ -11,6 +11,9 @@
 #include "buf.h"
 #include "stat.h"
 #include "fcntl.h"
+#include "syscall.h"
+#include "vm.h"
+#include "elf.h"
 #include "defs.h"
 
 // wyve/Pages.wyv
@@ -54,13 +57,9 @@ kalloc(void)
 
 // wyve/Tables.wyv. What is a `Table`, a `Page` or an `Address` there is a number of 64 bits here. Only numbers of 64 bits and bools go from one side to the other: how one of 32 bits is passed on RISC-V is not
 // something that wyvec knows yet.
-uint64 Tables_pageIn_for_(uint64, uint64);
-void Tables_close_in_(uint64, uint64);
-uint64 Tables_grow_from_to_with_(uint64, uint64, uint64, uint64);
 uint64 Tables_missing_in_size_(uint64, uint64, uint64);
 _Bool Tables_to_in_size_from_count_(uint64, uint64, uint64, uint64, uint64);
 _Bool Tables_from_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
-_Bool Tables_textFrom_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
 uint64 Tables_kernel(void);
 
 extern char etext[];      // the end of the kernel's code, from kernel.ld
@@ -119,24 +118,6 @@ kvminithart(void)
   sfence_vma();
 }
 
-uint64
-walkaddr(pagetable_t t, uint64 va)
-{
-  return Tables_pageIn_for_((uint64)t, va);
-}
-
-uint64
-uvmalloc(pagetable_t t, uint64 oldsz, uint64 newsz, int xperm)
-{
-  return Tables_grow_from_to_with_((uint64)t, oldsz, newsz, xperm);
-}
-
-void
-uvmclear(pagetable_t t, uint64 va)
-{
-  Tables_close_in_(va, (uint64)t);
-}
-
 int
 copyout(pagetable_t t, uint64 psz, uint64 dstva, char *src, uint64 len)
 {
@@ -147,12 +128,6 @@ int
 copyin(pagetable_t t, uint64 psz, char *dst, uint64 srcva, uint64 len)
 {
   return Tables_from_in_size_to_count_(srcva, (uint64)t, psz, (uint64)dst, len) ? 0 : -1;
-}
-
-int
-copyinstr(pagetable_t t, uint64 psz, char *dst, uint64 srcva, uint64 max)
-{
-  return Tables_textFrom_in_size_to_count_(srcva, (uint64)t, psz, (uint64)dst, max) ? 0 : -1;
 }
 
 uint64
@@ -234,7 +209,6 @@ void Processes_prepareToWaitFor_(uint64);
 void Processes_sleep(void);
 void Processes_yield(void);
 void Processes_wakeAllFor_(uint64);
-_Bool Processes_killNumber_(uint64);
 
 extern struct proc proc[NPROC];
 
@@ -285,12 +259,6 @@ wakeup(void *chan)
   Processes_wakeAllFor_((uint64)chan);
 }
 
-int
-kkill(int pid)
-{
-  return Processes_killNumber_((uint)pid) ? 0 : -1;
-}
-
 void
 setkilled(struct proc *p)
 {
@@ -316,13 +284,8 @@ _Static_assert(__builtin_offsetof(typeof(family), numbers) == 24 && __builtin_of
 
 void Families_start(void);
 void Families_mapStacksIn_(uint64);
-uint64 Families_tableWith_(uint64);
-void Families_giveTable_size_(uint64, uint64);
 void Families_makeFirst(void);
-_Bool Families_grow_(long);
-uint64 Families_fork(void);
 void Families_endWith_(uint64);
-uint64 Families_waitWritingTo_(uint64);
 
 void forkret(void);
 
@@ -363,35 +326,10 @@ proc_mapstacks(pagetable_t t)
   Families_mapStacksIn_((uint64)t);
 }
 
-pagetable_t
-proc_pagetable(struct proc *p)
-{
-  return (pagetable_t)Families_tableWith_((uint64)p->trapframe);
-}
-
-void
-proc_freepagetable(pagetable_t t, uint64 sz)
-{
-  Families_giveTable_size_((uint64)t, sz);
-}
-
 void
 userinit(void)
 {
   Families_makeFirst();
-}
-
-int
-growproc(int n)
-{
-  return Families_grow_(n) ? 0 : -1;
-}
-
-int
-kfork(void)
-{
-  uint64 pid = Families_fork();
-  return pid ? (int)pid : -1;
 }
 
 void
@@ -402,17 +340,9 @@ kexit(int status)
     ;
 }
 
-int
-kwait(uint64 addr)
-{
-  uint64 pid = Families_waitWritingTo_(addr);
-  return pid ? (int)pid : -1;
-}
-
 // wyve/SleepLocks.wyv
 _Static_assert(__builtin_offsetof(struct sleeplock, lk) == 8 && __builtin_offsetof(struct sleeplock, name) == 32 &&
                    __builtin_offsetof(struct sleeplock, pid) == 40, "struct sleeplock");
-
 
 // wyve/Blocks.wyv
 _Static_assert(__builtin_offsetof(struct buf, dev) == 8 && __builtin_offsetof(struct buf, blockno) == 12 &&
@@ -485,9 +415,6 @@ _Static_assert(__builtin_offsetof(typeof(disklog), start) == 24 && __builtin_off
 _Static_assert(LOGBLOCKS == 30 && MAXOPBLOCKS == 10, "LOG_ROOM and MOST_OF_A_CALL");
 
 void Logs_startAt_of_(uint64, uint64);
-void Logs_beginCall(void);
-void Logs_endCall(void);
-void Logs_waitForDisk(void);
 
 uint64
 log_place(void)
@@ -518,25 +445,6 @@ void
 initlog(int dev, struct superblock *sb)
 {
   Logs_startAt_of_(sb->logstart, dev);
-}
-
-void
-begin_op(void)
-{
-  Logs_beginCall();
-}
-
-void
-end_op(void)
-{
-  Logs_endCall();
-}
-
-uint64
-sys_sync(void)
-{
-  Logs_waitForDisk();
-  return 0;
 }
 
 // wyve/Space.wyv
@@ -590,11 +498,7 @@ _Static_assert(__builtin_offsetof(typeof(itable), inode) == 24, "itable");
 
 void Inodes_start(void);
 void Inodes_reclaimOf_(uint64);
-void Inodes_leave_(uint64);
-void Inodes_take_(uint64);
-void Inodes_give_(uint64);
 // a `Buffer` is a bool and a number
-long Inodes_read_to_from_count_(uint64, _Bool, uint64, uint64, uint64);
 
 uint64
 inode_table(void)
@@ -622,42 +526,15 @@ fsinit(int dev)
   Inodes_reclaimOf_(dev);
 }
 
-void
-ilock(struct inode *ip)
-{
-  Inodes_take_((uint64)ip);
-}
-
-void
-iunlockput(struct inode *ip)
-{
-  Inodes_give_((uint64)ip);
-  Inodes_leave_((uint64)ip);
-}
-
-int
-readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
-{
-  return Inodes_read_to_from_count_((uint64)ip, user_dst != 0, dst, off, n);
-}
-
 // wyve/Folders.wyv. A `Name` is a place and a length.
 _Static_assert(sizeof(struct dirent) == 16 && DIRSIZ == 14 && T_DIR == 1 && ROOTDEV == 1 && ROOTINO == 1, "struct dirent");
 _Static_assert(AT(cwd, 336), "struct proc");
-
-uint64 Folders_at_(uint64);
 
 void
 folder_panic(uint64 reason)
 {
   static char *why[] = {"dirlookup not DIR", "dirlookup read"};
   panic(why[reason]);
-}
-
-struct inode *
-namei(char *path)
-{
-  return (struct inode *)Folders_at_((uint64)path);
 }
 
 // wyve/Files.wyv
@@ -713,12 +590,6 @@ _Static_assert(T_FILE == 2 && T_DEVICE == 3 && NDEV == 10 && NLINK_MAX == 32767 
                    O_WRONLY == 1 && O_RDWR == 2 && O_CREATE == 0x200 && O_TRUNC == 0x400,
                "what the calls get and give");
 
-long
-call_exec(uint64 path, uint64 argv)
-{
-  return kexec((char *)path, (char **)argv);
-}
-
 uint64
 call_pipe_name(void)
 {
@@ -731,20 +602,67 @@ call_panic(void)
   panic("unlink: nlink < 1");
 }
 
-#define CALL(name) \
-  long Calls_##name(void); \
-  uint64 sys_##name(void) { return Calls_##name(); }
+void
+call_unknown(uint64 number, uint64 of)
+{
+  struct proc *p = (struct proc *)of;
+  printk("%d %s: unknown sys call %d\n", p->pid, p->name, (int)number);
+}
 
-CALL(dup)
-CALL(read)
-CALL(write)
-CALL(close)
-CALL(fstat)
-CALL(link)
-CALL(unlink)
-CALL(open)
-CALL(mkdir)
-CALL(mknod)
-CALL(chdir)
-CALL(exec)
-CALL(pipe)
+_Static_assert(SYS_fork == 1 && SYS_exit == 2 && SYS_wait == 3 && SYS_pipe == 4 && SYS_read == 5 && SYS_kill == 6 && SYS_exec == 7 &&
+                   SYS_fstat == 8 && SYS_chdir == 9 && SYS_dup == 10 && SYS_getpid == 11 && SYS_sbrk == 12 && SYS_pause == 13 &&
+                   SYS_uptime == 14 && SYS_open == 15 && SYS_write == 16 && SYS_mknod == 17 && SYS_unlink == 18 && SYS_link == 19 &&
+                   SYS_mkdir == 20 && SYS_close == 21 && SYS_sync == 22 && SBRK_EAGER == 1,
+               "the numbers of the calls");
+
+void Calls_answer(void);
+
+void
+syscall(void)
+{
+  Calls_answer();
+}
+
+// wyve/Clock.wyv
+static struct {
+  struct spinlock lock;
+  uint64 ticks;
+} time;
+_Static_assert(__builtin_offsetof(typeof(time), ticks) == 24, "time");
+
+uint64
+clock_place(void)
+{
+  return (uint64)&time;
+}
+
+uint64
+clock_name(void)
+{
+  return (uint64)"time";
+}
+
+// wyve/Programs.wyv
+_Static_assert(sizeof(struct elfhdr) == 64 && sizeof(struct proghdr) == 56 && ELF_MAGIC == 0x464C457FU && USERSTACK == 1 &&
+                   __builtin_offsetof(struct elfhdr, entry) == 24 && __builtin_offsetof(struct elfhdr, phoff) == 32 &&
+                   __builtin_offsetof(struct elfhdr, phnum) == 56 && __builtin_offsetof(struct proghdr, off) == 8 &&
+                   __builtin_offsetof(struct proghdr, vaddr) == 16 && __builtin_offsetof(struct proghdr, filesz) == 32 &&
+                   __builtin_offsetof(struct proghdr, memsz) == 40,
+               "struct elfhdr and struct proghdr");
+_Static_assert(__builtin_offsetof(struct trapframe, epc) == 24 && __builtin_offsetof(struct trapframe, sp) == 48 &&
+                   __builtin_offsetof(struct trapframe, a1) == 120 && __builtin_offsetof(struct trapframe, a7) == 168,
+               "struct trapframe");
+
+long Programs_run_with_(uint64, uint64);
+
+void
+program_panic(void)
+{
+  panic("loadseg: address should exist");
+}
+
+int
+kexec(char *path, char **argv)
+{
+  return Programs_run_with_((uint64)path, (uint64)argv);
+}

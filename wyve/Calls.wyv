@@ -1,5 +1,7 @@
-// The system calls for files, folders and pipes, and `exec`: they look at what a process asks for, as nothing of it can be trusted. In place
-// of xv6's `sysfile.c`.
+// The system calls: they look at what a process asks for, as nothing of it can be trusted. In place of xv6's `syscall.c`, `sysfile.c` and
+// `sysproc.c`.
+#import "Clock.wyv"
+#import "Families.wyv"
 #import "Files.wyv"
 #import "Folders.wyv"
 #import "Inodes.wyv"
@@ -7,14 +9,15 @@
 #import "Pages.wyv"
 #import "Pipes.wyv"
 #import "Processes.wyv"
+#import "Programs.wyv"
 #import "Tables.wyv"
 
 @interface CallMemory : CLibrary
-/// Puts the program at a path in place of the one that is running. How many arguments it has, or -1.
-@symbol("call_exec")
-+ (Int64)run:(UInt64)path with:(UInt64)arguments;
 @symbol("call_pipe_name")
 + (UInt64)pipeName;
+/// Prints that the process asked for a call that is none.
+@symbol("call_unknown")
++ (void)sayUnknown:(UInt64)number from:(UInt64)process;
 @symbol("call_panic")
 + (void)stopForNoLinks;
 @end
@@ -36,39 +39,106 @@ const UInt64 CUT = 0x400;
 /// Where the arguments of a call are among the registers of a process
 const UInt64 ARGUMENTS = 112;
 
-/// The page with the registers of a process has room behind them that only the kernel sees, and only for this process. What a call has to put
-/// somewhere for a moment goes there:
-const UInt64 ROOM_FOR_CALLS = 1024;
-const UInt64 PATH = 128;
-const UInt64 FIRST_PATH = 0;
-const UInt64 SECOND_PATH = 128;
-const UInt64 PROGRAM_ARGUMENTS = 256;       // `MOST_ARGUMENTS` places of texts
-const UInt64 MOST_ARGUMENTS = 32;
-const UInt64 FEW_BYTES = 512;
+/// The numbers of the calls, as in kernel/syscall.h, which the programs know as well
+const UInt64 CALL_FORK = 1;
+const UInt64 CALL_EXIT = 2;
+const UInt64 CALL_WAIT = 3;
+const UInt64 CALL_PIPE = 4;
+const UInt64 CALL_READ = 5;
+const UInt64 CALL_KILL = 6;
+const UInt64 CALL_EXEC = 7;
+const UInt64 CALL_FSTAT = 8;
+const UInt64 CALL_CHDIR = 9;
+const UInt64 CALL_DUP = 10;
+const UInt64 CALL_GETPID = 11;
+const UInt64 CALL_SBRK = 12;
+const UInt64 CALL_PAUSE = 13;
+const UInt64 CALL_UPTIME = 14;
+const UInt64 CALL_OPEN = 15;
+const UInt64 CALL_WRITE = 16;
+const UInt64 CALL_MKNOD = 17;
+const UInt64 CALL_UNLINK = 18;
+const UInt64 CALL_LINK = 19;
+const UInt64 CALL_MKDIR = 20;
+const UInt64 CALL_CLOSE = 21;
+const UInt64 CALL_SYNC = 22;
+
+/// Where a process puts the number of a call
+const UInt64 CALL_NUMBER = 168;
+
+/// `sbrk` with this gets its memory now, and not when it is used
+const Int64 AT_ONCE = 1;
 
 @interface Calls
-/// Each is what the program gets back, and -1 if something was wrong.
-+ (Int64)dup;
-+ (Int64)read;
-+ (Int64)write;
-+ (Int64)close;
-+ (Int64)fstat;
-+ (Int64)link;
-+ (Int64)unlink;
-+ (Int64)open;
-+ (Int64)mkdir;
-+ (Int64)mknod;
-+ (Int64)chdir;
-+ (Int64)exec;
-+ (Int64)pipe;
+/// Does what the process that is running asks for, and puts the answer where it expects it: -1 if something was wrong.
++ (void)answer;
 @end
 
 @implementation Calls
 
-+ (Bytes)roomAt:(UInt64)offset
++ (void)answer
 {
-    ProcessOwnWords *words = [ProcessOwnWords at:[Process running].place];
-    return (Bytes){.place = words.frame + ROOM_FOR_CALLS + offset};
+    Process me = [Process running];
+    ProcessOwnWords *words = [ProcessOwnWords at:me.place];
+    UInt64 frame = words.frame;
+    Word *wanted = [Word at:frame + CALL_NUMBER];
+    Int64 result = [Calls call:wanted.value & 0xffffffff];
+    Word *answer = [Word at:frame + ARGUMENTS];
+    answer.value = result < 0 ? 0xffffffffffffffff : (UInt64)result;
+}
+
++ (Int64)call:(UInt64)number
+{
+    if (number == CALL_FORK) { return [Calls orNone:[Families fork]]; }
+    if (number == CALL_EXIT) { [Families endWith:[Calls argument:0] & 0xffffffff]; }
+    if (number == CALL_WAIT) { return [Calls orNone:[Families waitWritingTo:[Calls argument:0]]]; }
+    if (number == CALL_PIPE) { return [Calls pipe]; }
+    if (number == CALL_READ) { return [Calls read]; }
+    if (number == CALL_KILL) { return [Processes killNumber:[Calls argument:0] & 0xffffffff] ? 0 : -1; }
+    if (number == CALL_EXEC) { return [Calls exec]; }
+    if (number == CALL_FSTAT) { return [Calls fstat]; }
+    if (number == CALL_CHDIR) { return [Calls chdir]; }
+    if (number == CALL_DUP) { return [Calls dup]; }
+    if (number == CALL_GETPID) { return (Int64)[[Process running] number]; }
+    if (number == CALL_SBRK) { return [Calls sbrk]; }
+    if (number == CALL_PAUSE) { return [Calls pause]; }
+    if (number == CALL_UPTIME) { return (Int64)[Clock now]; }
+    if (number == CALL_OPEN) { return [Calls open]; }
+    if (number == CALL_WRITE) { return [Calls write]; }
+    if (number == CALL_MKNOD) { return [Calls mknod]; }
+    if (number == CALL_UNLINK) { return [Calls unlink]; }
+    if (number == CALL_LINK) { return [Calls link]; }
+    if (number == CALL_MKDIR) { return [Calls mkdir]; }
+    if (number == CALL_CLOSE) { return [Calls close]; }
+    if (number == CALL_SYNC) {
+        [Logs waitForDisk];
+        return 0;
+    }
+    [CallMemory sayUnknown:number from:[Process running].place];
+    return -1;
+}
+
+/// The number of a process, or -1 for 0, which is none.
++ (Int64)orNone:(UInt64)number { return number == 0 ? -1 : (Int64)number; }
+
+/// Where the memory of the process ended before
++ (Int64)sbrk
+{
+    Process me = [Process running];
+    ProcessOwnWords *words = [ProcessOwnWords at:me.place];
+    UInt64 size = words.size;
+    Int64 count = [Calls number:0];
+    if (count < 0 || [Calls number:1] == AT_ONCE) { return [Families grow:count] ? (Int64)size : -1; }
+    // it gets a page when it uses it: see `missing:in:size:`
+    if (size + (UInt64)count > FRAME) { return -1; }
+    words.size = size + (UInt64)count;
+    return (Int64)size;
+}
+
++ (Int64)pause
+{
+    Int64 count = [Calls number:0];
+    return [Clock waitFor:count < 0 ? 0 : (UInt64)count] ? 0 : -1;
 }
 
 /// All 64 bits of an argument: an address
@@ -141,7 +211,7 @@ const UInt64 FEW_BYTES = 512;
     if (![file isThere]) { return -1; }
     FileWords *words = [FileWords at:file.place];
     if (words.kind != IS_ON_DISK && words.kind != IS_DEVICE) { return -1; }
-    Bytes stat = [Calls roomAt:FEW_BYTES];
+    Bytes stat = [[Process running] roomAt:FEW_BYTES];
     [stat clear:24];
     Inode inode = {.place = words.what};
     [Inodes take:inode];
@@ -197,8 +267,8 @@ const UInt64 FEW_BYTES = 512;
 
 + (Int64)link
 {
-    Bytes old = [Calls roomAt:FIRST_PATH];
-    Bytes new = [Calls roomAt:SECOND_PATH];
+    Bytes old = [[Process running] roomAt:FIRST_PATH];
+    Bytes new = [[Process running] roomAt:SECOND_PATH];
     if (![Calls path:0 to:old] || ![Calls path:1 to:new]) { return -1; }
     return [Logs call:^{ return [Calls linkFrom:old.place to:new.place]; }];
 }
@@ -244,7 +314,7 @@ const UInt64 FEW_BYTES = 512;
 
 + (Int64)unlink
 {
-    Bytes path = [Calls roomAt:FIRST_PATH];
+    Bytes path = [[Process running] roomAt:FIRST_PATH];
     if (![Calls path:0 to:path]) { return -1; }
     return [Logs call:^{ return [Calls removeAt:path.place]; }];
 }
@@ -257,7 +327,7 @@ const UInt64 FEW_BYTES = 512;
     [record setLinks:1];
     [Inodes writeRecord:inode];
     if (kind == FOLDER) {
-        Bytes dots = [Calls roomAt:FEW_BYTES];
+        Bytes dots = [[Process running] roomAt:FEW_BYTES];
         [dots setByte:DOT at:0];
         [dots setByte:DOT at:1];
         // no link more for `.`, or it would never be free
@@ -363,7 +433,7 @@ const UInt64 FEW_BYTES = 512;
 
 + (Int64)open
 {
-    Bytes path = [Calls roomAt:FIRST_PATH];
+    Bytes path = [[Process running] roomAt:FIRST_PATH];
     UInt64 mode = [Calls argument:1] & 0xffffffff;
     if (![Calls path:0 to:path]) { return -1; }
     return [Logs call:^{ return [Calls openAt:path.place for:mode]; }];
@@ -379,14 +449,14 @@ const UInt64 FEW_BYTES = 512;
 
 + (Int64)mkdir
 {
-    Bytes path = [Calls roomAt:FIRST_PATH];
+    Bytes path = [[Process running] roomAt:FIRST_PATH];
     if (![Calls path:0 to:path]) { return -1; }
     return [Logs call:^{ return [Calls onlyMakeAt:path.place kind:FOLDER device:0 second:0]; }];
 }
 
 + (Int64)mknod
 {
-    Bytes path = [Calls roomAt:FIRST_PATH];
+    Bytes path = [[Process running] roomAt:FIRST_PATH];
     UInt64 device = [Calls argument:1] & 65535;
     UInt64 second = [Calls argument:2] & 65535;
     if (![Calls path:0 to:path]) { return -1; }
@@ -410,7 +480,7 @@ const UInt64 FEW_BYTES = 512;
 
 + (Int64)chdir
 {
-    Bytes path = [Calls roomAt:FIRST_PATH];
+    Bytes path = [[Process running] roomAt:FIRST_PATH];
     if (![Calls path:0 to:path]) { return -1; }
     return [Logs call:^{ return [Calls enter:path.place]; }];
 }
@@ -424,7 +494,7 @@ const UInt64 FEW_BYTES = 512;
     for (UInt64 i = 0; i < MOST_ARGUMENTS; i++) {
         Address entry = {.value = list};
         if (![entry hasAfter:8 * i] || size < 8 || [entry after:8 * i].value > size - 8) { return NO; }
-        Bytes text = [Calls roomAt:FEW_BYTES];
+        Bytes text = [[Process running] roomAt:FEW_BYTES];
         if (![Tables from:[entry after:8 * i] in:table size:size to:text count:8]) { return NO; }
         Word *word = [Word at:text.place];
         UInt64 address = word.value;
@@ -440,13 +510,13 @@ const UInt64 FEW_BYTES = 512;
 
 + (Int64)exec
 {
-    Bytes path = [Calls roomAt:FIRST_PATH];
+    Bytes path = [[Process running] roomAt:FIRST_PATH];
     UInt64 list = [Calls argument:1];
     if (![Calls path:0 to:path]) { return -1; }
-    Bytes room = [Calls roomAt:PROGRAM_ARGUMENTS];
+    Bytes room = [[Process running] roomAt:PROGRAM_ARGUMENTS];
     [room clear:8 * MOST_ARGUMENTS];
     Int64 result = -1;
-    if ([Calls takeArgumentsAt:list to:room]) { result = [CallMemory run:path.place with:room.place]; }
+    if ([Calls takeArgumentsAt:list to:room]) { result = [Programs run:path.place with:room.place]; }
     for (UInt64 i = 0; i < MOST_ARGUMENTS; i++) {
         Word *place = [Word at:room.place + 8 * i];
         if (place.value == 0) { break; }
@@ -485,7 +555,7 @@ const UInt64 FEW_BYTES = 512;
         if (first != MOST_OPEN) { second = [Files add:to to:me]; }
     }
     if (second != MOST_OPEN) {
-        Bytes numbers = [Calls roomAt:FEW_BYTES];
+        Bytes numbers = [[Process running] roomAt:FEW_BYTES];
         [numbers setNumber:first at:0];
         [numbers setNumber:second at:4];
         if ([Tables to:(Address){.value = [Calls argument:0]} in:[me table] size:[me size] from:numbers count:8]) { return 0; }

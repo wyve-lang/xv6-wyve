@@ -27,10 +27,6 @@ void            fileinit(void);
 // fs.c
 void            fsinit(int);
 void            iinit();
-void            ilock(struct inode*);
-void            iunlockput(struct inode*);
-struct inode*   namei(char*);
-int             readi(struct inode*, int, uint64, uint, uint);
 
 // kalloc.c
 void*           kalloc(void);
@@ -38,8 +34,6 @@ void            kinit(void);
 
 // log.c
 void            initlog(int, struct superblock*);
-void            begin_op(void);
-void            end_op(void);
 
 // pipe.c
 
@@ -51,12 +45,7 @@ void            printkinit(void);
 // proc.c
 int             cpuid(void);
 void            kexit(int);
-int             kfork(void);
-int             growproc(int);
 void            proc_mapstacks(pagetable_t);
-pagetable_t     proc_pagetable(struct proc *);
-void            proc_freepagetable(pagetable_t, uint64);
-int             kkill(int);
 int             killed(struct proc*);
 void            setkilled(struct proc*);
 struct cpu*     mycpu(void);
@@ -66,7 +55,6 @@ void            scheduler(void) __attribute__((noreturn));
 void            sleep_prepare(void*);
 void            sleep(void);
 void            userinit(void);
-int             kwait(uint64);
 void            wakeup(void*);
 void            yield(void);
 int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
@@ -96,18 +84,11 @@ int             strncmp(const char*, const char*, uint);
 char*           strncpy(char*, const char*, int);
 
 // syscall.c
-void            argint(int, int*);
-int             argstr(int, char*, int);
-void            argaddr(int, uint64 *);
-int             fetchstr(uint64, char*, int);
-int             fetchaddr(uint64, uint64*);
 void            syscall();
 
 // trap.c
-extern uint     ticks;
 void            trapinit(void);
 void            trapinithart(void);
-extern struct spinlock tickslock;
 void            prepare_return(void);
 
 // uart.c
@@ -119,12 +100,8 @@ void            uartputc_sync(int);
 // vm.c
 void            kvminit(void);
 void            kvminithart(void);
-uint64          uvmalloc(pagetable_t, uint64, uint64, int);
-void            uvmclear(pagetable_t, uint64);
-uint64          walkaddr(pagetable_t, uint64);
 int             copyout(pagetable_t, uint64, uint64, char *, uint64);
 int             copyin(pagetable_t, uint64, char *, uint64, uint64);
-int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
 uint64          vmfault(pagetable_t, uint64, uint64, int);
 
 // plic.c

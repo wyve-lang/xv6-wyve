@@ -1,0 +1,209 @@
+// Programs: how one from the disk takes the place of the one that a process runs. In place of xv6's `exec.c`.
+//
+// All that the new one needs is made first. Only when nothing can go wrong any more the old one goes, so that it goes on if something did.
+#import "Families.wyv"
+#import "Folders.wyv"
+#import "Inodes.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+#import "Tables.wyv"
+
+@interface ProgramMemory : CLibrary
+@symbol("program_panic")
++ (void)stopForMissingPage;
+@end
+
+/// The begin of a program's file, an ELF file, and of each of its parts
+const UInt64 PROGRAM_MAGIC = 0x464c457f;
+const UInt64 HEADER_BYTES = 64;
+const UInt64 PART_BYTES = 56;
+const UInt64 PART_TO_LOAD = 1;
+
+/// No file is longer, and with less than that nothing overflows below.
+const UInt64 FAR_IN_A_FILE = 0xffffffff;
+
+/// How many pages of a stack there are for a process. One before them is there for nobody: who goes too far is stopped.
+const UInt64 STACK_PAGES = 1;
+
+/// Where registers are in the frame of a process
+const UInt64 NEXT_INSTRUCTION = 24;
+const UInt64 STACK_POINTER = 48;
+const UInt64 SECOND_ARGUMENT = 120;
+
+@interface Programs
+/// Puts the program at `path` in place of the one that is running. `list` has the places of the texts that it gets, and a 0 at the end. How
+/// many there are, or -1 if it did not go.
++ (Int64)run:(UInt64)path with:(UInt64)list;
+@end
+
+@implementation Programs
+
+/// Copies one part of the file to pages that are there already.
++ (BOOL)load:(Inode)inode from:(UInt64)start count:(UInt64)count into:(Table)table at:(UInt64)address
+{
+    for (UInt64 done = 0; done < count; done += PAGE) {
+        Page page = [Tables pageIn:table for:(Address){.value = address + done}];
+        if (![page isThere]) { [ProgramMemory stopForMissingPage]; }
+        UInt64 part = count - done < PAGE ? count - done : PAGE;
+        Buffer buffer = {.isOfProcess = NO, .place = page.place};
+        if ([Inodes read:inode to:buffer from:start + done count:part] != (Int64)part) { return NO; }
+    }
+    return YES;
+}
+
+/// Reads as many bytes as that into the room for calls.
++ (BOOL)read:(Inode)inode from:(UInt64)start count:(UInt64)count to:(Bytes)room
+{
+    Buffer buffer = {.isOfProcess = NO, .place = room.place};
+    return [Inodes read:inode to:buffer from:start count:count] == (Int64)count;
+}
+
+/// The size with one part more, or 0 if it is no good.
++ (UInt64)addPart:(Bytes)part of:(Inode)inode to:(Table)table size:(UInt64)size
+{
+    UInt64 start = [part longAt:8];
+    UInt64 address = [part longAt:16];
+    UInt64 inFile = [part longAt:32];
+    UInt64 inMemory = [part longAt:40];
+    if (inMemory < inFile || address % PAGE != 0) { return 0; }
+    if (address > FRAME || inMemory > FRAME - address || start > FAR_IN_A_FILE) { return 0; }
+    UInt64 wants = [part numberAt:4];
+    UInt64 flags = 0;
+    if ((wants & 1) != 0) { flags |= RUNS; }
+    if ((wants & 2) != 0) { flags |= WRITES; }
+    return [Tables grow:table from:size to:address + inMemory with:flags];
+}
+
+/// The size of the program with all its parts, or -1. Then the table is given back.
++ (Int64)fill:(Table)table from:(Inode)inode
+{
+    Process me = [Process running];
+    Bytes header = [me roomAt:PROGRAM_HEADER];
+    Bytes part = [me roomAt:PROGRAM_PART];
+    UInt64 size = 0;
+    BOOL isGood = [Programs read:inode from:0 count:HEADER_BYTES to:header] && [header numberAt:0] == PROGRAM_MAGIC;
+    UInt64 start = isGood ? [header longAt:32] : 0;
+    UInt64 count = isGood ? [header halfAt:56] : 0;
+    if (start > FAR_IN_A_FILE) { isGood = NO; }
+    for (UInt64 i = 0; isGood && i < count; i++) {
+        isGood = [Programs read:inode from:start + i * PART_BYTES count:PART_BYTES to:part];
+        if (!isGood || [part numberAt:0] != PART_TO_LOAD) { continue; }
+        UInt64 more = [Programs addPart:part of:inode to:table size:size];
+        if (more == 0) {
+            isGood = NO;
+            continue;
+        }
+        size = more;
+        isGood = [Programs load:inode from:[part longAt:8] count:[part longAt:32] into:table at:[part longAt:16]];
+    }
+    if (isGood) { return (Int64)size; }
+    [Families giveTable:table size:size];
+    return -1;
+}
+
++ (Int64)fill:(Table)table fromPath:(UInt64)path
+{
+    Inode inode = [Folders at:path];
+    if (![inode isThere]) {
+        [Families giveTable:table size:0];
+        return -1;
+    }
+    [Inodes take:inode];
+    Int64 size = [Programs fill:table from:inode];
+    [Inodes giveAndLeave:inode];
+    return size;
+}
+
++ (UInt64)lengthOf:(Bytes)text
+{
+    UInt64 length = 0;
+    while ([text byteAt:length] != 0) { length += 1; }
+    return length;
+}
+
+/// Puts the texts and then a list of where they are on the stack, which ends at `size`. Where the list is, or 0 if there is no room.
++ (UInt64)push:(UInt64)count from:(UInt64)list to:(Table)table size:(UInt64)size
+{
+    Bytes places = [[Process running] roomAt:PROGRAM_PLACES];
+    UInt64 end = size - STACK_PAGES * PAGE;
+    UInt64 top = size;
+    for (UInt64 i = 0; i < count; i++) {
+        Word *word = [Word at:list + 8 * i];
+        Bytes text = {.place = word.value};
+        UInt64 bytes = [Programs lengthOf:text] + 1;
+        if (bytes > top - end) { return 0; }
+        top = (top - bytes) / 16 * 16;
+        if (![Tables to:(Address){.value = top} in:table size:size from:text count:bytes]) { return 0; }
+        Word *place = [Word at:places.place + 8 * i];
+        place.value = top;
+    }
+    Word *last = [Word at:places.place + 8 * count];
+    last.value = 0;
+    UInt64 all = 8 * (count + 1);
+    if (all > top - end) { return 0; }
+    top = (top - all) / 16 * 16;
+    return [Tables to:(Address){.value = top} in:table size:size from:places count:all] ? top : 0;
+}
+
+/// The last name of the path is what the process is called, with 15 bytes at most.
++ (void)name:(Process)process as:(UInt64)path
+{
+    Bytes text = {.place = path};
+    UInt64 start = 0;
+    for (UInt64 i = 0; [text byteAt:i] != 0; i++) {
+        if ([text byteAt:i] == SLASH) { start = i + 1; }
+    }
+    Bytes name = {.place = process.place + PROCESS_NAME};
+    [name clear:16];
+    for (UInt64 i = 0; i < 15 && [text byteAt:start + i] != 0; i++) { [name setByte:[text byteAt:start + i] at:i]; }
+}
+
++ (Int64)run:(UInt64)path with:(UInt64)list
+{
+    Process me = [Process running];
+    ProcessOwnWords *words = [ProcessOwnWords at:me.place];
+    UInt64 frame = words.frame;
+    UInt64 count = 0;
+    Word *entry = [Word at:list];
+    while (entry.value != 0) {
+        count += 1;
+        entry = [Word at:list + 8 * count];
+    }
+    if (count >= MOST_ARGUMENTS) { return -1; }
+
+    Table table = [Families tableWith:(Page){.place = frame}];
+    if (table.place == 0) { return -1; }
+    Int64 loaded = [Logs call:^{ return [Programs fill:table fromPath:path]; }];
+    if (loaded < 0) { return -1; }
+
+    UInt64 before = [Tables up:(UInt64)loaded];
+    UInt64 size = [Tables grow:table from:before to:before + (STACK_PAGES + 1) * PAGE with:WRITES];
+    if (size == 0) {
+        [Families giveTable:table size:before];
+        return -1;
+    }
+    [Tables close:(Address){.value = before} in:table];
+    UInt64 stack = [Programs push:count from:list to:table size:size];
+    if (stack == 0) {
+        [Families giveTable:table size:size];
+        return -1;
+    }
+
+    // from here on nothing can go wrong
+    [Programs name:me as:path];
+    Table old = [me table];
+    UInt64 oldSize = [me size];
+    words.table = table.place;
+    words.size = size;
+    Word *next = [Word at:frame + NEXT_INSTRUCTION];
+    next.value = [[me roomAt:PROGRAM_HEADER] longAt:24];
+    Word *pointer = [Word at:frame + STACK_POINTER];
+    pointer.value = stack;
+    Word *second = [Word at:frame + SECOND_ARGUMENT];
+    second.value = stack;                   // the first argument is what this returns
+    [Families giveTable:old size:oldSize];
+    return (Int64)count;
+}
+
+@end
