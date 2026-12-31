@@ -20,6 +20,7 @@ the programs that run on it stay in C as they are.
 | [`wyve/Turns.wyv`](wyve/Turns.wyv): which process runs next, on every processor | the scheduler in it |
 | [`wyve/Space.wyv`](wyve/Space.wyv): which blocks of the disk are free | a part of `kernel/fs.c` |
 | [`wyve/Inodes.wyv`](wyve/Inodes.wyv): files without their names, and what is in them | another part of it |
+| [`wyve/Folders.wyv`](wyve/Folders.wyv): folders and paths | the rest of it |
 
 **Kinds of addresses do not mix.** In C most of them are a `uint64`. Here a page of memory, an address of a process, a table, bytes of the kernel
 and a lock are each a struct with one number, which costs nothing, and passing one for another does not compile. A lock is held around the work,

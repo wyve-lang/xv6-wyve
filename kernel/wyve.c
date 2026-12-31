@@ -929,3 +929,65 @@ writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
 {
   return Inodes_write_from_at_count_((uint64)ip, user_src != 0, src, off, n);
 }
+
+// wyve/Folders.wyv. A `Name` is a place and a length.
+_Static_assert(sizeof(struct dirent) == 16 && DIRSIZ == 14 && T_DIR == 1 && ROOTDEV == 1 && ROOTINO == 1, "struct dirent");
+_Static_assert(AT(cwd, 336), "struct proc");
+
+uint64 Folders_find_in_(uint64, uint64, uint64);
+_Bool Folders_add_as_to_(uint64, uint64, uint64, uint64);
+uint64 Folders_at_(uint64);
+uint64 Folders_parentOf_(uint64);
+void Folders_copyLastNameOf_to_(uint64, uint64);
+
+void
+folder_panic(uint64 reason)
+{
+  static char *why[] = {"dirlookup not DIR", "dirlookup read"};
+  panic(why[reason]);
+}
+
+static uint64
+name_length(const char *name)
+{
+  int n = 0;
+  while (n < DIRSIZ && name[n])
+    n++;
+  return n;
+}
+
+int
+namecmp(const char *s, const char *t)
+{
+  return strncmp(s, t, DIRSIZ);
+}
+
+struct inode *
+dirlookup(struct inode *dp, char *name, uint *poff)
+{
+  uint64 found = Folders_find_in_((uint64)name, name_length(name), (uint64)dp);
+  if (found == 0)
+    return 0;
+  if (poff)
+    *poff = found >> 16;
+  return iget(dp->dev, found & 0xffff);
+}
+
+int
+dirlink(struct inode *dp, char *name, uint inum)
+{
+  return Folders_add_as_to_(inum, (uint64)name, name_length(name), (uint64)dp) ? 0 : -1;
+}
+
+struct inode *
+namei(char *path)
+{
+  return (struct inode *)Folders_at_((uint64)path);
+}
+
+struct inode *
+nameiparent(char *path, char *name)
+{
+  Folders_copyLastNameOf_to_((uint64)path, (uint64)name);
+  return (struct inode *)Folders_parentOf_((uint64)path);
+}
