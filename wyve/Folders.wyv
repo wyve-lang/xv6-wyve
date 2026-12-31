@@ -26,6 +26,8 @@ const UInt64 FIRST_FOLDER = 1;
 - (UInt64)end;
 /// Is there none after it?
 - (BOOL)isLast;
+/// Is it `.` or `..`?
+- (BOOL)isDots;
 /// The `index`th byte, or 0 behind its end
 - (UInt64)byteAt:(UInt64)index;
 /// As they are in an entry: 14 bytes, with zeros behind the end
@@ -52,6 +54,13 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
 + (UInt64)find:(Name)name in:(Inode)folder;
 /// `NO` if the name is there already, or the disk is full.
 + (BOOL)add:(UInt64)number as:(Name)name to:(Inode)folder;
+/// Has it only `.` and `..`?
++ (BOOL)isEmpty:(Inode)folder;
+/// The entry at `offset` is free again.
++ (void)clear:(UInt64)offset in:(Inode)folder;
+/// The folder that a process is in, which is only for itself
++ (Inode)currentOf:(Process)process;
++ (void)setCurrent:(Inode)folder of:(Process)process;
 /// What a path leads to, or one that is not there. These two are only within a call of the log.
 + (Inode)at:(UInt64)path;
 /// The folder that has the last name of the path, whether that is there or not
@@ -78,6 +87,8 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
     Name next = [Name firstIn:[self end]];
     return next.length == 0;
 }
+
+- (BOOL)isDots { return [self byteAt:0] == 46 && (self.length == 1 || (self.length == 2 && [self byteAt:1] == 46)); }
 
 - (UInt64)byteAt:(UInt64)index
 {
@@ -158,10 +169,44 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
     return there != 0;
 }
 
-+ (void)giveAndLeave:(Inode)inode
++ (BOOL)isEmpty:(Inode)folder
 {
-    [Inodes give:inode];
-    [Inodes leave:inode];
+    UInt64 size = [[folder record] size];
+    for (UInt64 offset = 2 * ENTRY; offset < size; offset += ENTRY) {
+        if ([Folders inodeAt:offset in:folder] != 0) { return NO; }
+    }
+    return YES;
+}
+
+/// The number that the entry at `offset` has
++ (UInt64)inodeAt:(UInt64)offset in:(Inode)folder
+{
+    UInt64 number = [Inodes blockAt:offset / BLOCK of:folder making:NO];
+    if (number == 0) { [FolderMemory stopFor:FOLDER_WITH_A_HOLE]; }
+    return [Blocks with:number of:[folder disk] do:^(Block block) { return [[block bytes] halfAt:offset % BLOCK]; }];
+}
+
++ (void)clear:(UInt64)offset in:(Inode)folder
+{
+    UInt64 number = [Inodes blockAt:offset / BLOCK of:folder making:NO];
+    if (number == 0) { [FolderMemory stopFor:FOLDER_WITH_A_HOLE]; }
+    [Blocks with:number of:[folder disk] do:^(Block block) {
+        [[[block bytes] after:offset % BLOCK] clear:ENTRY];
+        [Logs write:block];
+        return 0;
+    }];
+}
+
++ (Inode)currentOf:(Process)process
+{
+    FolderWords *words = [FolderWords at:process.place];
+    return (Inode){.place = words.folder};
+}
+
++ (void)setCurrent:(Inode)folder of:(Process)process
+{
+    FolderWords *words = [FolderWords at:process.place];
+    words.folder = folder.place;
 }
 
 + (Inode)follow:(UInt64)path toParent:(BOOL)toParent
@@ -172,15 +217,14 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
     if ([text byteAt:0] == SLASH) {
         inode = [Inodes find:FIRST_FOLDER of:FIRST_DISK];
     } else {
-        FolderWords *mine = [FolderWords at:[Process running].place];
-        inode = [Inodes share:(Inode){.place = mine.folder}];
+        inode = [Inodes share:[Folders currentOf:[Process running]]];
     }
     Name name = [Name firstIn:path];
     while (name.length > 0) {
         [Inodes take:inode];
         Record record = [inode record];
         if ([record kind] != FOLDER || [record links] == 0) {
-            [Folders giveAndLeave:inode];
+            [Inodes giveAndLeave:inode];
             return none;
         }
         if (toParent && [name isLast]) {
@@ -189,12 +233,12 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
         }
         UInt64 found = [Folders find:name in:inode];
         if (found == 0) {
-            [Folders giveAndLeave:inode];
+            [Inodes giveAndLeave:inode];
             return none;
         }
         // before the folder is given back, or it could be removed from it, and be another file by then
         Inode next = [Inodes find:found & 65535 of:[inode disk]];
-        [Folders giveAndLeave:inode];
+        [Inodes giveAndLeave:inode];
         inode = next;
         name = [Name firstIn:[name end]];
     }
@@ -214,13 +258,6 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
     Name name = [Name firstIn:path];
     while (name.length > 0 && ![name isLast]) { name = [Name firstIn:[name end]]; }
     return name;
-}
-
-/// For C, which has 14 bytes for it.
-+ (void)copyLastNameOf:(UInt64)path to:(Bytes)bytes
-{
-    Name name = [Folders lastNameOf:path];
-    [name writeTo:bytes];
 }
 
 @end

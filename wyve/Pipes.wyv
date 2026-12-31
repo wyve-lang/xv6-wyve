@@ -1,4 +1,4 @@
-// Pipes: what one process writes, another one reads. In place of xv6's `pipe.c`, but for the two files of a pipe, which are in kernel/wyve.c.
+// Pipes: what one process writes, another one reads. In place of xv6's `pipe.c`.
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "Processes.wyv"

@@ -27,6 +27,7 @@ const UInt64 LEAVES_WITH_INTERRUPTS = 4;
 /// Where the registers are in xv6's `struct proc` and `struct cpu`
 const UInt64 PROCESS_REGISTERS = 96;
 const UInt64 PROCESSOR_REGISTERS = 8;
+const UInt64 PROCESS_NAME = 344;
 
 /// How many processes there can be, and how many bytes xv6's `struct proc` has
 const UInt64 MOST_PROCESSES = 64;
@@ -53,6 +54,7 @@ const UInt32 IS_RUNNING = 4;
 @offset(72)
 @property UInt64 size;
 @property UInt64 table;
+@property UInt64 frame;         // the page with its registers
 @end
 
 /// The begin of xv6's `struct cpu`

@@ -10,11 +10,11 @@
 #include "file.h"
 #include "buf.h"
 #include "stat.h"
+#include "fcntl.h"
 #include "defs.h"
 
 // wyve/Pages.wyv
 void Pages_start(void);
-void Pages_give_(uint64 page);
 uint64 Pages_take(void);
 
 extern char end[]; // first address after kernel, from kernel.ld
@@ -46,12 +46,6 @@ kinit(void)
   Pages_start();
 }
 
-void
-kfree(void *pa)
-{
-  Pages_give_((uint64)pa);
-}
-
 void *
 kalloc(void)
 {
@@ -60,22 +54,13 @@ kalloc(void)
 
 // wyve/Tables.wyv. What is a `Table`, a `Page` or an `Address` there is a number of 64 bits here. Only numbers of 64 bits and bools go from one side to the other: how one of 32 bits is passed on RISC-V is not
 // something that wyvec knows yet.
-uint64 Tables_slotIn_for_making_(uint64, uint64, _Bool);
 uint64 Tables_pageIn_for_(uint64, uint64);
-_Bool Tables_has_address_(uint64, uint64);
-_Bool Tables_map_size_to_in_with_(uint64, uint64, uint64, uint64, uint64);
-void Tables_unmap_pages_in_giving_(uint64, uint64, uint64, _Bool);
 void Tables_close_in_(uint64, uint64);
-uint64 Tables_empty(void);
 uint64 Tables_grow_from_to_with_(uint64, uint64, uint64, uint64);
-uint64 Tables_shrink_from_to_(uint64, uint64, uint64);
-_Bool Tables_copy_to_size_(uint64, uint64, uint64);
-void Tables_give_size_(uint64, uint64);
 uint64 Tables_missing_in_size_(uint64, uint64, uint64);
 _Bool Tables_to_in_size_from_count_(uint64, uint64, uint64, uint64, uint64);
 _Bool Tables_from_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
 _Bool Tables_textFrom_in_size_to_count_(uint64, uint64, uint64, uint64, uint64);
-void Tables_mapKernel_to_size_in_with_(uint64, uint64, uint64, uint64, uint64);
 uint64 Tables_kernel(void);
 
 extern char etext[];      // the end of the kernel's code, from kernel.ld
@@ -134,64 +119,16 @@ kvminithart(void)
   sfence_vma();
 }
 
-void
-kvmmap(pagetable_t t, uint64 va, uint64 pa, uint64 sz, int perm)
-{
-  Tables_mapKernel_to_size_in_with_(va, pa, sz, (uint64)t, perm);
-}
-
-pte_t *
-walk(pagetable_t t, uint64 va, int alloc)
-{
-  return (pte_t *)Tables_slotIn_for_making_((uint64)t, va, alloc != 0);
-}
-
 uint64
 walkaddr(pagetable_t t, uint64 va)
 {
   return Tables_pageIn_for_((uint64)t, va);
 }
 
-int
-mappages(pagetable_t t, uint64 va, uint64 size, uint64 pa, int perm)
-{
-  return Tables_map_size_to_in_with_(va, size, pa, (uint64)t, perm) ? 0 : -1;
-}
-
-pagetable_t
-uvmcreate(void)
-{
-  return (pagetable_t)Tables_empty();
-}
-
-void
-uvmunmap(pagetable_t t, uint64 va, uint64 npages, int do_free)
-{
-  Tables_unmap_pages_in_giving_(va, npages, (uint64)t, do_free != 0);
-}
-
 uint64
 uvmalloc(pagetable_t t, uint64 oldsz, uint64 newsz, int xperm)
 {
   return Tables_grow_from_to_with_((uint64)t, oldsz, newsz, xperm);
-}
-
-uint64
-uvmdealloc(pagetable_t t, uint64 oldsz, uint64 newsz)
-{
-  return Tables_shrink_from_to_((uint64)t, oldsz, newsz);
-}
-
-int
-uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
-{
-  return Tables_copy_to_size_((uint64)old, (uint64)new, sz) ? 0 : -1;
-}
-
-void
-uvmfree(pagetable_t t, uint64 sz)
-{
-  Tables_give_size_((uint64)t, sz);
 }
 
 void
@@ -222,12 +159,6 @@ uint64
 vmfault(pagetable_t t, uint64 psz, uint64 va, int read)
 {
   return Tables_missing_in_size_(va, (uint64)t, psz);
-}
-
-int
-ismapped(pagetable_t t, uint64 va)
-{
-  return Tables_has_address_((uint64)t, va);
 }
 
 // wyve/Locks.wyv, which has the places in these two structs written down
@@ -320,14 +251,7 @@ process_panic(uint64 reason)
   panic(why[reason]);
 }
 
-void Processes_letOthersRun(void);
 void Turns_go(void);
-
-void
-sched(void)
-{
-  Processes_letOthersRun();
-}
 
 void
 scheduler(void)
@@ -421,41 +345,6 @@ family_begin(void)
 }
 
 void
-family_root(uint64 p)
-{
-  ((struct proc *)p)->cwd = namei("/");
-}
-
-void
-family_share(uint64 from, uint64 to)
-{
-  struct proc *p = (struct proc *)from, *np = (struct proc *)to;
-
-  for (int i = 0; i < NOFILE; i++)
-    if (p->ofile[i])
-      np->ofile[i] = filedup(p->ofile[i]);
-  np->cwd = idup(p->cwd);
-  safestrcpy(np->name, p->name, sizeof(p->name));
-}
-
-void
-family_leave(uint64 of)
-{
-  struct proc *p = (struct proc *)of;
-
-  for (int fd = 0; fd < NOFILE; fd++) {
-    if (p->ofile[fd]) {
-      fileclose(p->ofile[fd]);
-      p->ofile[fd] = 0;
-    }
-  }
-  begin_op();
-  iput(p->cwd);
-  end_op();
-  p->cwd = 0;
-}
-
-void
 family_panic(uint64 reason)
 {
   static char *why[] = {"init exiting", "zombie exit", "kalloc"};
@@ -524,78 +413,6 @@ kwait(uint64 addr)
 _Static_assert(__builtin_offsetof(struct sleeplock, lk) == 8 && __builtin_offsetof(struct sleeplock, name) == 32 &&
                    __builtin_offsetof(struct sleeplock, pid) == 40, "struct sleeplock");
 
-void SleepLocks_start_named_(uint64, uint64);
-void SleepLocks_take_(uint64);
-void SleepLocks_give_(uint64);
-_Bool SleepLocks_has_(uint64);
-
-void
-initsleeplock(struct sleeplock *lk, char *name)
-{
-  SleepLocks_start_named_((uint64)lk, (uint64)name);
-}
-
-void
-acquiresleep(struct sleeplock *lk)
-{
-  SleepLocks_take_((uint64)lk);
-}
-
-void
-releasesleep(struct sleeplock *lk)
-{
-  SleepLocks_give_((uint64)lk);
-}
-
-int
-holdingsleep(struct sleeplock *lk)
-{
-  return SleepLocks_has_((uint64)lk);
-}
-
-// wyve/Pipes.wyv. A pipe has two files, which are still in C.
-uint64 Pipes_startNamed_(uint64);
-void Pipes_close_writing_(uint64, _Bool);
-long Pipes_write_from_count_(uint64, uint64, long);
-long Pipes_read_to_count_(uint64, uint64, long);
-
-int
-pipealloc(struct file **f0, struct file **f1)
-{
-  uint64 pipe;
-
-  *f1 = 0;
-  if ((*f0 = filealloc()) == 0 || (*f1 = filealloc()) == 0 || (pipe = Pipes_startNamed_((uint64)"pipe")) == 0) {
-    if (*f0)
-      fileclose(*f0);
-    if (*f1)
-      fileclose(*f1);
-    return -1;
-  }
-  (*f0)->type = (*f1)->type = FD_PIPE;
-  (*f0)->readable = (*f1)->writable = 1;
-  (*f0)->writable = (*f1)->readable = 0;
-  (*f0)->pipe = (*f1)->pipe = (struct pipe *)pipe;
-  return 0;
-}
-
-void
-pipeclose(struct pipe *pi, int writable)
-{
-  Pipes_close_writing_((uint64)pi, writable != 0);
-}
-
-int
-pipewrite(struct pipe *pi, uint64 addr, int n)
-{
-  return Pipes_write_from_count_((uint64)pi, addr, n);
-}
-
-int
-piperead(struct pipe *pi, uint64 addr, int n)
-{
-  return Pipes_read_to_count_((uint64)pi, addr, n);
-}
 
 // wyve/Blocks.wyv
 _Static_assert(__builtin_offsetof(struct buf, dev) == 8 && __builtin_offsetof(struct buf, blockno) == 12 &&
@@ -604,11 +421,6 @@ _Static_assert(__builtin_offsetof(struct buf, dev) == 8 && __builtin_offsetof(st
                    __builtin_offsetof(struct buf, data) == 88 && BSIZE == 1024, "struct buf");
 
 void Blocks_start(void);
-uint64 Blocks_take_of_(uint64, uint64);
-void Blocks_write_(uint64);
-void Blocks_give_(uint64);
-void Blocks_keep_(uint64);
-void Blocks_release_(uint64);
 
 static struct spinlock blocks;
 static struct buf block[NBUF], block_ends;
@@ -662,36 +474,6 @@ binit(void)
   Blocks_start();
 }
 
-struct buf *
-bread(uint dev, uint blockno)
-{
-  return (struct buf *)Blocks_take_of_(blockno, dev);
-}
-
-void
-bwrite(struct buf *b)
-{
-  Blocks_write_((uint64)b);
-}
-
-void
-brelse(struct buf *b)
-{
-  Blocks_give_((uint64)b);
-}
-
-void
-bpin(struct buf *b)
-{
-  Blocks_keep_((uint64)b);
-}
-
-void
-bunpin(struct buf *b)
-{
-  Blocks_release_((uint64)b);
-}
-
 // wyve/Logs.wyv
 static struct {
   struct spinlock lock;
@@ -705,7 +487,6 @@ _Static_assert(LOGBLOCKS == 30 && MAXOPBLOCKS == 10, "LOG_ROOM and MOST_OF_A_CAL
 void Logs_startAt_of_(uint64, uint64);
 void Logs_beginCall(void);
 void Logs_endCall(void);
-void Logs_write_(uint64);
 void Logs_waitForDisk(void);
 
 uint64
@@ -749,12 +530,6 @@ void
 end_op(void)
 {
   Logs_endCall();
-}
-
-void
-log_write(struct buf *b)
-{
-  Logs_write_((uint64)b);
 }
 
 uint64
@@ -815,17 +590,11 @@ _Static_assert(__builtin_offsetof(typeof(itable), inode) == 24, "itable");
 
 void Inodes_start(void);
 void Inodes_reclaimOf_(uint64);
-uint64 Inodes_makeKind_of_(uint64, uint64);
-uint64 Inodes_find_of_(uint64, uint64);
-uint64 Inodes_share_(uint64);
 void Inodes_leave_(uint64);
 void Inodes_take_(uint64);
 void Inodes_give_(uint64);
-void Inodes_writeRecord_(uint64);
-void Inodes_empty_(uint64);
 // a `Buffer` is a bool and a number
 long Inodes_read_to_from_count_(uint64, _Bool, uint64, uint64, uint64);
-long Inodes_write_from_at_count_(uint64, _Bool, uint64, uint64, uint64);
 
 uint64
 inode_table(void)
@@ -853,40 +622,10 @@ fsinit(int dev)
   Inodes_reclaimOf_(dev);
 }
 
-struct inode *
-ialloc(uint dev, short type)
-{
-  return (struct inode *)Inodes_makeKind_of_(type, dev);
-}
-
-struct inode *
-iget(uint dev, uint inum)
-{
-  return (struct inode *)Inodes_find_of_(inum, dev);
-}
-
-struct inode *
-idup(struct inode *ip)
-{
-  return (struct inode *)Inodes_share_((uint64)ip);
-}
-
 void
 ilock(struct inode *ip)
 {
   Inodes_take_((uint64)ip);
-}
-
-void
-iunlock(struct inode *ip)
-{
-  Inodes_give_((uint64)ip);
-}
-
-void
-iput(struct inode *ip)
-{
-  Inodes_leave_((uint64)ip);
 }
 
 void
@@ -896,49 +635,17 @@ iunlockput(struct inode *ip)
   Inodes_leave_((uint64)ip);
 }
 
-void
-iupdate(struct inode *ip)
-{
-  Inodes_writeRecord_((uint64)ip);
-}
-
-void
-itrunc(struct inode *ip)
-{
-  Inodes_empty_((uint64)ip);
-}
-
-void
-stati(struct inode *ip, struct stat *st)
-{
-  st->dev = ip->dev;
-  st->ino = ip->inum;
-  st->type = ip->type;
-  st->nlink = ip->nlink;
-  st->size = ip->size;
-}
-
 int
 readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
 {
   return Inodes_read_to_from_count_((uint64)ip, user_dst != 0, dst, off, n);
 }
 
-int
-writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
-{
-  return Inodes_write_from_at_count_((uint64)ip, user_src != 0, src, off, n);
-}
-
 // wyve/Folders.wyv. A `Name` is a place and a length.
 _Static_assert(sizeof(struct dirent) == 16 && DIRSIZ == 14 && T_DIR == 1 && ROOTDEV == 1 && ROOTINO == 1, "struct dirent");
 _Static_assert(AT(cwd, 336), "struct proc");
 
-uint64 Folders_find_in_(uint64, uint64, uint64);
-_Bool Folders_add_as_to_(uint64, uint64, uint64, uint64);
 uint64 Folders_at_(uint64);
-uint64 Folders_parentOf_(uint64);
-void Folders_copyLastNameOf_to_(uint64, uint64);
 
 void
 folder_panic(uint64 reason)
@@ -947,47 +654,97 @@ folder_panic(uint64 reason)
   panic(why[reason]);
 }
 
-static uint64
-name_length(const char *name)
-{
-  int n = 0;
-  while (n < DIRSIZ && name[n])
-    n++;
-  return n;
-}
-
-int
-namecmp(const char *s, const char *t)
-{
-  return strncmp(s, t, DIRSIZ);
-}
-
-struct inode *
-dirlookup(struct inode *dp, char *name, uint *poff)
-{
-  uint64 found = Folders_find_in_((uint64)name, name_length(name), (uint64)dp);
-  if (found == 0)
-    return 0;
-  if (poff)
-    *poff = found >> 16;
-  return iget(dp->dev, found & 0xffff);
-}
-
-int
-dirlink(struct inode *dp, char *name, uint inum)
-{
-  return Folders_add_as_to_(inum, (uint64)name, name_length(name), (uint64)dp) ? 0 : -1;
-}
-
 struct inode *
 namei(char *path)
 {
   return (struct inode *)Folders_at_((uint64)path);
 }
 
-struct inode *
-nameiparent(char *path, char *name)
+// wyve/Files.wyv
+static struct {
+  struct spinlock lock;
+  uint64 file[NFILE * 5];
+} ftable;
+_Static_assert(__builtin_offsetof(typeof(ftable), file) == 24 && NFILE == 100 && AT(ofile, 208) && NOFILE == 16 && AT(name, 344), "ftable");
+
+struct devsw devsw[NDEV];
+
+void Files_start(void);
+
+uint64
+file_table(void)
 {
-  Folders_copyLastNameOf_to_((uint64)path, (uint64)name);
-  return (struct inode *)Folders_parentOf_((uint64)path);
+  return (uint64)&ftable;
 }
+
+uint64
+file_name(void)
+{
+  return (uint64)"ftable";
+}
+
+long
+device_read(uint64 device, uint64 dst, long n)
+{
+  return device < NDEV && devsw[device].read ? devsw[device].read(1, dst, n) : -1;
+}
+
+long
+device_write(uint64 device, uint64 src, long n)
+{
+  return device < NDEV && devsw[device].write ? devsw[device].write(1, src, n) : -1;
+}
+
+void
+file_panic(uint64 reason)
+{
+  static char *why[] = {"filedup", "fileclose", "fileread or filewrite"};
+  panic(why[reason]);
+}
+
+void
+fileinit(void)
+{
+  Files_start();
+}
+
+// wyve/Calls.wyv
+_Static_assert(T_FILE == 2 && T_DEVICE == 3 && NDEV == 10 && NLINK_MAX == 32767 && MAXPATH == 128 && MAXARG == 32 && sizeof(struct stat) == 24 &&
+                   O_WRONLY == 1 && O_RDWR == 2 && O_CREATE == 0x200 && O_TRUNC == 0x400,
+               "what the calls get and give");
+
+long
+call_exec(uint64 path, uint64 argv)
+{
+  return kexec((char *)path, (char **)argv);
+}
+
+uint64
+call_pipe_name(void)
+{
+  return (uint64)"pipe";
+}
+
+void
+call_panic(void)
+{
+  panic("unlink: nlink < 1");
+}
+
+#define CALL(name) \
+  long Calls_##name(void); \
+  uint64 sys_##name(void) { return Calls_##name(); }
+
+CALL(dup)
+CALL(read)
+CALL(write)
+CALL(close)
+CALL(fstat)
+CALL(link)
+CALL(unlink)
+CALL(open)
+CALL(mkdir)
+CALL(mknod)
+CALL(chdir)
+CALL(exec)
+CALL(pipe)
