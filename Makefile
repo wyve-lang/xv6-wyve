@@ -7,7 +7,8 @@ OBJS = \
   $K/console.o \
   $K/printk.o \
   $K/uart.o \
-  $K/kalloc.o \
+  $K/wyve.o \
+  $K/wyve-ir.o \
   $K/spinlock.o \
   $K/string.o \
   $K/main.o \
@@ -91,6 +92,16 @@ endif
 
 LDFLAGS = -z max-page-size=4096
 
+# The part that is written in Wyve: `wyvec` makes one text for LLVM of all of it, and clang the machine code
+WYVEC = wyvec
+CLANG = clang
+
+$K/wyve.ll: $(wildcard wyve/*.wyv)
+	$(WYVEC) build wyve/kernel.wyv --bare -o $@
+
+$K/wyve-ir.o: $K/wyve.ll
+	$(CLANG) --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d -mcmodel=medany -O2 -ffreestanding -fno-omit-frame-pointer -Wno-override-module -c $< -o $@
+
 $K/kernel: $(OBJS) $K/kernel.ld
 	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $(OBJS) 
 	$(OBJDUMP) -S $K/kernel > $K/kernel.asm
@@ -159,7 +170,7 @@ fs.img: mkfs/mkfs README $(UPROGS)
 
 clean: 
 	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
-	*/*.o */*.d */*.asm */*.sym \
+	*/*.o */*.d */*.asm */*.sym */*.ll \
 	$K/kernel fs.img \
 	mkfs/mkfs .gdbinit \
         $U/usys.S \

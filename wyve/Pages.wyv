@@ -1,0 +1,84 @@
+// Pages of memory, for the memory of processes, the stacks of the kernel, page tables and pipes. In place of xv6's `kalloc.c`.
+
+/// What stays in C for now, and what the linker knows.
+@interface Kernel : CLibrary
+@symbol("kmem_acquire")
++ (void)lock;
+@symbol("kmem_release")
++ (void)unlock;
+@symbol("kernel_end")
++ (UInt64)end;
+@symbol("kmem_bad")
++ (void)stopForBadPage;
+@end
+
+const UInt64 PAGE = 4096;
+const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
+
+/// A page that nobody uses. The first word of it says where the next one is.
+@interface FreePage : Device
+@property UInt64 next;
+@end
+
+@interface Word : Device
+@property UInt64 value;
+@end
+
+/// Only looked at by who has the lock.
+@interface Free : Shared
+@property (atomic) UInt64 first;
+@end
+
+@interface Pages
+/// Every byte of the page gets this one.
++ (void)fill:(UInt64)page with:(UInt64)byte;
++ (void)start;
++ (void)give:(UInt64)page;
+/// 0 if there is none left.
++ (UInt64)take;
+@end
+
+@implementation Pages
+
++ (void)fill:(UInt64)page with:(UInt64)byte
+{
+    UInt64 word = byte * 0x0101010101010101;
+    for (UInt64 i = 0; i < PAGE; i += 8) {
+        Word *w = [Word at:page + i];
+        w.value = word;
+    }
+}
+
++ (void)start
+{
+    for (UInt64 page = ([Kernel end] + PAGE - 1) / PAGE * PAGE; page + PAGE <= TOP; page += PAGE) { [Pages give:page]; }
+}
+
++ (void)give:(UInt64)page
+{
+    if (page % PAGE != 0 || page < [Kernel end] || page >= TOP) { [Kernel stopForBadPage]; }
+    // junk, so that who still uses it notices
+    [Pages fill:page with:1];
+    FreePage *free = [FreePage at:page];
+    Free *all = [Free shared];
+    [Kernel lock];
+    free.next = all.first;
+    all.first = page;
+    [Kernel unlock];
+}
+
++ (UInt64)take
+{
+    Free *all = [Free shared];
+    [Kernel lock];
+    UInt64 page = all.first;
+    if (page != 0) {
+        FreePage *free = [FreePage at:page];
+        all.first = free.next;
+    }
+    [Kernel unlock];
+    if (page != 0) { [Pages fill:page with:5]; }
+    return page;
+}
+
+@end
