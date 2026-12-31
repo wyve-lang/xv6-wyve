@@ -1,0 +1,186 @@
+// Pipes: what one process writes, another one reads. In place of xv6's `pipe.c`, but for the two files of a pipe, which are in kernel/wyve.c.
+#import "Locks.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+#import "Tables.wyv"
+
+/// How many bytes wait in a pipe at most
+const UInt64 ROOM = 512;
+
+/// A pipe has a page: its lock, then the bytes, and then these.
+@interface PipeWords : Device
+@offset(536)
+@property UInt32 taken;         // how many bytes were ever read,
+@property UInt32 put;           // and written: both start from 0 again after 4,294,967,295
+@property UInt32 hasReader;
+@property UInt32 hasWriter;
+@end
+
+/// A pipe, by its page.
+@interface Pipe : Struct
+@property (readonly) UInt64 place;
+- (Lock)lock;
+/// The byte that is the `count`th
+- (Bytes)byte:(UInt64)count;
+/// What who reads waits for, and who writes: the places of the two numbers, as in xv6
+- (UInt64)forReaders;
+- (UInt64)forWriters;
+@end
+
+/// How far a process has come, with one of these if it did not come to the end.
+const UInt64 WAITS = 1 << 62;
+const UInt64 NO_USE = 1 << 61;
+const UInt64 FAR = NO_USE - 1;
+
+@interface Pipes
+/// The place of a new one, or 0 if there is no page left.
++ (UInt64)startNamed:(UInt64)name;
++ (void)close:(Pipe)pipe writing:(BOOL)writing;
+/// How many bytes were written or read, or -1.
++ (Int64)write:(Pipe)pipe from:(Address)address count:(Int64)count;
++ (Int64)read:(Pipe)pipe to:(Address)address count:(Int64)count;
+@end
+
+@implementation Pipe
+
+- (Lock)lock { return (Lock){.place = self.place}; }
+
+- (Bytes)byte:(UInt64)count { return (Bytes){.place = self.place + 24 + count % ROOM}; }
+
+- (UInt64)forReaders { return self.place + 536; }
+
+- (UInt64)forWriters { return self.place + 540; }
+
+@end
+
+@implementation Pipes
+
++ (UInt64)startNamed:(UInt64)name
+{
+    Page page = [Pages take];
+    if (![page isThere]) { return 0; }
+    Pipe pipe = {.place = page.place};
+    [Locks start:[pipe lock] named:name];
+    PipeWords *words = [PipeWords at:pipe.place];
+    words.taken = 0;
+    words.put = 0;
+    words.hasReader = 1;
+    words.hasWriter = 1;
+    return pipe.place;
+}
+
+/// One more, and from 0 again after the last one there is.
++ (UInt32)next:(UInt32)count { return count == 4294967295 ? 0 : count + 1; }
+
+/// How many bytes wait, also when `put` has started from 0 again and `taken` has not.
++ (UInt64)waitingIn:(UInt64)place
+{
+    PipeWords *words = [PipeWords at:place];
+    UInt64 put = words.put;
+    UInt64 taken = words.taken;
+    return put >= taken ? put - taken : put + 4294967296 - taken;
+}
+
+/// 1 if nobody has the pipe any more. Only for who has its lock, as the next two.
++ (UInt64)leave:(UInt64)place writing:(BOOL)writing
+{
+    Pipe pipe = {.place = place};
+    PipeWords *words = [PipeWords at:place];
+    if (writing) {
+        words.hasWriter = 0;
+        [Process wakeAllFor:[pipe forReaders]];
+    } else {
+        words.hasReader = 0;
+        [Process wakeAllFor:[pipe forWriters]];
+    }
+    return words.hasReader == 0 && words.hasWriter == 0 ? 1 : 0;
+}
+
+/// Writes from the byte `done` on, until all are in or there is no room.
++ (UInt64)put:(UInt64)place from:(Address)address done:(UInt64)done count:(UInt64)count
+{
+    Pipe pipe = {.place = place};
+    PipeWords *words = [PipeWords at:place];
+    Table table = {.place = [Process tablePlace]};
+    UInt64 size = [Process size];
+    UInt64 i = done;
+    while (i < count) {
+        if (words.hasReader == 0 || [Process isKilled]) { return NO_USE; }
+        if ([Pipes waitingIn:place] == ROOM) {
+            [Process wakeAllFor:[pipe forReaders]];
+            [Process prepareToWaitFor:[pipe forWriters]];
+            return i | WAITS;
+        }
+        UInt32 put = words.put;
+        if (![address hasAfter:i] || ![Tables from:[address after:i] in:table size:size to:[pipe byte:put] count:1]) {
+            if (i == 0) { i = NO_USE; }
+            break;
+        }
+        words.put = [Pipes next:put];
+        i += 1;
+    }
+    [Process wakeAllFor:[pipe forReaders]];
+    return i;
+}
+
+/// Reads what there is, up to `count`. It only waits if there is nothing, and somebody could still write.
++ (UInt64)take:(UInt64)place to:(Address)address count:(UInt64)count
+{
+    Pipe pipe = {.place = place};
+    PipeWords *words = [PipeWords at:place];
+    if (count > 0 && [Pipes waitingIn:place] == 0 && words.hasWriter != 0) {
+        if ([Process isKilled]) { return NO_USE; }
+        [Process prepareToWaitFor:[pipe forReaders]];
+        return WAITS;
+    }
+    Table table = {.place = [Process tablePlace]};
+    UInt64 size = [Process size];
+    UInt64 i = 0;
+    while (i < count && [Pipes waitingIn:place] > 0) {
+        UInt32 taken = words.taken;
+        if (![address hasAfter:i] || ![Tables to:[address after:i] in:table size:size from:[pipe byte:taken] count:1]) {
+            if (i == 0) { i = NO_USE; }
+            break;
+        }
+        words.taken = [Pipes next:taken];
+        i += 1;
+    }
+    [Process wakeAllFor:[pipe forWriters]];
+    return i;
+}
+
++ (void)close:(Pipe)pipe writing:(BOOL)writing
+{
+    Lock lock = [pipe lock];
+    UInt64 place = pipe.place;
+    if ([lock hold:^{ return [Pipes leave:place writing:writing]; }] != 0) { [Pages give:(Page){.place = place}]; }
+}
+
++ (Int64)write:(Pipe)pipe from:(Address)address count:(Int64)count
+{
+    Lock lock = [pipe lock];
+    UInt64 place = pipe.place;
+    UInt64 all = count > 0 ? (UInt64)count : 0;
+    UInt64 far = [lock hold:^{ return [Pipes put:place from:address done:0 count:all]; }];
+    while ((far & WAITS) != 0) {
+        [Process sleep];
+        UInt64 done = far & FAR;
+        far = [lock hold:^{ return [Pipes put:place from:address done:done count:all]; }];
+    }
+    return far == NO_USE ? -1 : (Int64)far;
+}
+
++ (Int64)read:(Pipe)pipe to:(Address)address count:(Int64)count
+{
+    Lock lock = [pipe lock];
+    UInt64 place = pipe.place;
+    UInt64 all = count > 0 ? (UInt64)count : 0;
+    UInt64 far = [lock hold:^{ return [Pipes take:place to:address count:all]; }];
+    while (far == WAITS) {
+        [Process sleep];
+        far = [lock hold:^{ return [Pipes take:place to:address count:all]; }];
+    }
+    return far == NO_USE ? -1 : (Int64)far;
+}
+
+@end

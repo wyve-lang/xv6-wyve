@@ -1,0 +1,96 @@
+// Locks that are held for long, as while the disk works: who does not get one sleeps, and others go on. In place of xv6's `sleeplock.c`.
+#import "Locks.wyv"
+#import "Processes.wyv"
+
+/// xv6's `struct sleeplock`
+@interface SleepLockWords : Device
+@property UInt32 isTaken;
+@offset(32)
+@property UInt64 name;
+@property UInt32 process;
+@end
+
+/// A lock that is held for long, by where it is.
+@interface SleepLock : Struct
+@property (readonly) UInt64 place;
+/// The lock for what is in this one, which nobody holds for long
+- (Lock)lock;
+@end
+
+@interface SleepLocks
++ (void)start:(SleepLock)lock named:(UInt64)name;
++ (void)take:(SleepLock)lock;
++ (void)give:(SleepLock)lock;
+/// Has the process that is running taken it?
++ (BOOL)has:(SleepLock)lock;
+@end
+
+@implementation SleepLock
+
+- (Lock)lock { return (Lock){.place = self.place + 8}; }
+
+@end
+
+@implementation SleepLocks
+
++ (void)start:(SleepLock)lock named:(UInt64)name
+{
+    [Locks start:[lock lock] named:name];
+    SleepLockWords *words = [SleepLockWords at:lock.place];
+    words.name = name;
+    words.isTaken = 0;
+    words.process = 0;
+}
+
+/// 1 if it is taken now, and 0 if somebody else has it: then this process is ready to sleep. Only for who has the inner lock.
++ (UInt64)tryToTake:(UInt64)place
+{
+    SleepLockWords *words = [SleepLockWords at:place];
+    if (words.isTaken != 0) {
+        [Process prepareToWaitFor:place];
+        return 0;
+    }
+    words.isTaken = 1;
+    words.process = (UInt32)[Process number];
+    return 1;
+}
+
+/// Only for who has the inner lock.
++ (UInt64)leave:(UInt64)place
+{
+    SleepLockWords *words = [SleepLockWords at:place];
+    words.isTaken = 0;
+    words.process = 0;
+    [Process wakeAllFor:place];
+    return 0;
+}
+
+/// Only for who has the inner lock.
++ (UInt64)isMine:(UInt64)place
+{
+    SleepLockWords *words = [SleepLockWords at:place];
+    return words.isTaken != 0 && words.process == [Process number] ? 1 : 0;
+}
+
++ (void)take:(SleepLock)lock
+{
+    Lock inner = [lock lock];
+    UInt64 place = lock.place;
+    while ([inner hold:^{ return [SleepLocks tryToTake:place]; }] == 0) { [Process sleep]; }
+}
+
++ (void)give:(SleepLock)lock
+{
+    Lock inner = [lock lock];
+    UInt64 place = lock.place;
+    [inner hold:^{ return [SleepLocks leave:place]; }];
+}
+
++ (BOOL)has:(SleepLock)lock
+{
+    Lock inner = [lock lock];
+    UInt64 place = lock.place;
+    return [inner hold:^{ return [SleepLocks isMine:place]; }] != 0;
+}
+
+@end
