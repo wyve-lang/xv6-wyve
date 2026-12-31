@@ -365,6 +365,147 @@ killed(struct proc *p)
   return Processes_isKilled_((uint64)p);
 }
 
+// wyve/Families.wyv
+_Static_assert(AT(parent, 56) && AT(kstack, 64) && AT(trapframe, 88) && AT(context, 96) && sizeof(struct context) == 14 * 8 &&
+                   UNUSED == 0 && USED == 1 && ZOMBIE == 5 && sizeof(struct trapframe) == 288 && __builtin_offsetof(struct trapframe, a0) == 112,
+               "struct proc and struct trapframe");
+
+static struct {
+  struct spinlock families, numbers;
+  uint64 next, first;
+} family;
+_Static_assert(__builtin_offsetof(typeof(family), numbers) == 24 && __builtin_offsetof(typeof(family), next) == 48, "family");
+
+void Families_start(void);
+void Families_mapStacksIn_(uint64);
+uint64 Families_tableWith_(uint64);
+void Families_giveTable_size_(uint64, uint64);
+void Families_makeFirst(void);
+_Bool Families_grow_(long);
+uint64 Families_fork(void);
+void Families_endWith_(uint64);
+uint64 Families_waitWritingTo_(uint64);
+
+void forkret(void);
+
+uint64
+family_place(void)
+{
+  return (uint64)&family;
+}
+
+uint64
+family_name(void)
+{
+  return (uint64)"proc";
+}
+
+uint64
+family_begin(void)
+{
+  return (uint64)forkret;
+}
+
+void
+family_root(uint64 p)
+{
+  ((struct proc *)p)->cwd = namei("/");
+}
+
+void
+family_share(uint64 from, uint64 to)
+{
+  struct proc *p = (struct proc *)from, *np = (struct proc *)to;
+
+  for (int i = 0; i < NOFILE; i++)
+    if (p->ofile[i])
+      np->ofile[i] = filedup(p->ofile[i]);
+  np->cwd = idup(p->cwd);
+  safestrcpy(np->name, p->name, sizeof(p->name));
+}
+
+void
+family_leave(uint64 of)
+{
+  struct proc *p = (struct proc *)of;
+
+  for (int fd = 0; fd < NOFILE; fd++) {
+    if (p->ofile[fd]) {
+      fileclose(p->ofile[fd]);
+      p->ofile[fd] = 0;
+    }
+  }
+  begin_op();
+  iput(p->cwd);
+  end_op();
+  p->cwd = 0;
+}
+
+void
+family_panic(uint64 reason)
+{
+  static char *why[] = {"init exiting", "zombie exit", "kalloc"};
+  panic(why[reason]);
+}
+
+void
+procinit(void)
+{
+  Families_start();
+}
+
+void
+proc_mapstacks(pagetable_t t)
+{
+  Families_mapStacksIn_((uint64)t);
+}
+
+pagetable_t
+proc_pagetable(struct proc *p)
+{
+  return (pagetable_t)Families_tableWith_((uint64)p->trapframe);
+}
+
+void
+proc_freepagetable(pagetable_t t, uint64 sz)
+{
+  Families_giveTable_size_((uint64)t, sz);
+}
+
+void
+userinit(void)
+{
+  Families_makeFirst();
+}
+
+int
+growproc(int n)
+{
+  return Families_grow_(n) ? 0 : -1;
+}
+
+int
+kfork(void)
+{
+  uint64 pid = Families_fork();
+  return pid ? (int)pid : -1;
+}
+
+void
+kexit(int status)
+{
+  Families_endWith_((uint)status);
+  for (;;)
+    ;
+}
+
+int
+kwait(uint64 addr)
+{
+  uint64 pid = Families_waitWritingTo_(addr);
+  return pid ? (int)pid : -1;
+}
+
 // wyve/SleepLocks.wyv
 _Static_assert(__builtin_offsetof(struct sleeplock, lk) == 8 && __builtin_offsetof(struct sleeplock, name) == 32 &&
                    __builtin_offsetof(struct sleeplock, pid) == 40, "struct sleeplock");

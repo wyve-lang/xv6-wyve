@@ -1,0 +1,373 @@
+// How processes begin and end: one makes another, waits until that ends, and gets its result. In place of a part of xv6's `proc.c`.
+#import "Locks.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+#import "Tables.wyv"
+
+@interface FamilyMemory : CLibrary
+/// Where the kernel has `FamilyWords`
+@symbol("family_place")
++ (UInt64)place;
+@symbol("family_name")
++ (UInt64)name;
+/// Where a new process begins, in the kernel
+@symbol("family_begin")
++ (UInt64)begin;
+/// The folder that the first process is in
+@symbol("family_root")
++ (void)giveRootTo:(UInt64)process;
+/// The files that are open, the folder and the name of one process, for another one as well
+@symbol("family_share")
++ (void)shareFilesOf:(UInt64)process with:(UInt64)other;
+@symbol("family_leave")
++ (void)leaveFilesOf:(UInt64)process;
+@symbol("family_panic")
++ (void)stopFor:(UInt64)reason;
+@end
+
+const UInt64 FIRST_ENDS = 0;
+const UInt64 RUNS_AFTER_ITS_END = 1;
+const UInt64 NO_PAGE_FOR_A_STACK = 2;
+
+const UInt32 IS_FREE = 0;
+const UInt32 IS_MADE = 1;
+const UInt32 HAS_ENDED = 5;
+
+/// The last two pages of every process: how it gets into the kernel, and where its registers are meanwhile
+const UInt64 DOOR = END - PAGE;
+const UInt64 FRAME = DOOR - PAGE;
+const UInt64 FRAME_BYTES = 288;
+
+@interface FamilyWords : Device
+@offset(48)
+@property UInt64 nextNumber;
+@property UInt64 first;         // the process that gets the children of those that have ended
+@end
+
+/// Another part of xv6's `struct proc`
+@interface KinWords : Device
+@offset(56)
+@property UInt64 parent;        // only for who has the lock of the families
+@property UInt64 stack;         // the others only for the process itself, or while nobody else knows it
+@property UInt64 size;
+@property UInt64 table;
+@property UInt64 frame;         // the page with its registers
+@end
+
+/// What one look at the children found: the number of one that has ended, or one of these
+const UInt64 NO_CHILD = 1 << 40;
+const UInt64 ALL_RUN = 1 << 41;
+
+@interface Families
++ (void)start;
+/// Every process has a stack in the kernel, with a page before it that is not there: who goes too far is stopped.
++ (void)mapStacksIn:(Table)table;
+/// The table of a process that has no memory yet, or one at 0.
++ (Table)tableWith:(Page)frame;
++ (void)giveTable:(Table)table size:(UInt64)size;
++ (void)makeFirst;
+/// `NO` if there is not enough memory.
++ (BOOL)grow:(Int64)count;
+/// Another process that is as this one, by its number, or 0.
++ (UInt64)fork;
+/// The process that is running ends. This does not return.
++ (void)endWith:(UInt64)result;
+/// Waits until a child has ended, whose result goes to `address` if that is not 0. The number of the child, or 0 if there is none.
++ (UInt64)waitWritingTo:(UInt64)address;
+@end
+
+@implementation Families
+
+/// Who has it may look at who is whose parent. It is taken before that of a process.
++ (Lock)lock { return (Lock){.place = [FamilyMemory place]}; }
+
++ (Lock)numbersLock { return (Lock){.place = [FamilyMemory place] + 24}; }
+
++ (UInt64)stackOf:(UInt64)index { return DOOR - (index + 1) * 2 * PAGE; }
+
++ (void)start
+{
+    [Locks start:[Families lock] named:[FamilyMemory name]];
+    [Locks start:[Families numbersLock] named:[FamilyMemory name]];
+    FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
+    words.nextNumber = 1;
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Process process = [Processes at:i];
+        [Locks start:[process lock] named:[FamilyMemory name]];
+        ProcessWords *state = [ProcessWords at:process.place];
+        state.state = IS_FREE;
+        KinWords *kin = [KinWords at:process.place];
+        kin.stack = [Families stackOf:i];
+    }
+}
+
++ (void)mapStacksIn:(Table)table
+{
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Page page = [Pages take];
+        if (![page isThere]) { [FamilyMemory stopFor:NO_PAGE_FOR_A_STACK]; }
+        [Tables mapKernel:(Address){.value = [Families stackOf:i]} to:page size:PAGE in:table with:READS | WRITES];
+    }
+}
+
++ (Table)tableWith:(Page)frame
+{
+    Page page = [Tables empty];
+    if (![page isThere]) { return (Table){.place = 0}; }
+    Table table = {.place = page.place};
+    Page door = {.place = [Machine trampoline]};
+    // neither is for the process itself, only for the kernel on the way to it and back
+    if (![Tables map:(Address){.value = DOOR} size:PAGE to:door in:table with:READS | RUNS]) {
+        [Tables give:table size:0];
+        return (Table){.place = 0};
+    }
+    if (![Tables map:(Address){.value = FRAME} size:PAGE to:frame in:table with:READS | WRITES]) {
+        [Tables unmap:(Address){.value = DOOR} pages:1 in:table giving:NO];
+        [Tables give:table size:0];
+        return (Table){.place = 0};
+    }
+    return table;
+}
+
++ (void)giveTable:(Table)table size:(UInt64)size
+{
+    [Tables unmap:(Address){.value = DOOR} pages:1 in:table giving:NO];
+    [Tables unmap:(Address){.value = FRAME} pages:1 in:table giving:NO];
+    [Tables give:table size:size];
+}
+
+/// Only for who has the lock of the numbers.
++ (UInt64)takeNumber
+{
+    FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
+    UInt64 number = words.nextNumber;
+    words.nextNumber = number + 1;
+    return number;
+}
+
+/// 1 if it was free, and is not any more. Only for who has the lock of the process, as the next two.
++ (UInt64)claim:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    if (words.state != IS_FREE) { return 0; }
+    Lock numbers = [Families numbersLock];
+    words.number = (UInt32)[numbers hold:^{ return [Families takeNumber]; }];
+    words.state = IS_MADE;
+    return 1;
+}
+
+/// Gives back all that it has.
++ (UInt64)clear:(UInt64)place
+{
+    KinWords *kin = [KinWords at:place];
+    if (kin.frame != 0) { [Pages give:(Page){.place = kin.frame}]; }
+    kin.frame = 0;
+    if (kin.table != 0) { [Families giveTable:(Table){.place = kin.table} size:kin.size]; }
+    kin.table = 0;
+    kin.size = 0;
+    ProcessWords *words = [ProcessWords at:place];
+    words.number = 0;
+    words.waitsFor = 0;
+    words.isKilled = 0;
+    words.result = 0;
+    words.state = IS_FREE;
+    return 0;
+}
+
++ (UInt64)letRun:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    words.state = WANTS_TO_RUN;
+    return 0;
+}
+
++ (void)giveUp:(Process)process
+{
+    UInt64 place = process.place;
+    [[process lock] hold:^{ return [Families clear:place]; }];
+}
+
+/// A process without memory that does not run yet, or one at 0. As it is claimed, nobody else touches it, and its lock need not be held.
++ (Process)make
+{
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Process process = [Processes at:i];
+        UInt64 place = process.place;
+        if ([[process lock] hold:^{ return [Families claim:place]; }] == 0) { continue; }
+        KinWords *kin = [KinWords at:place];
+        Page frame = [Pages take];
+        if ([frame isThere]) {
+            kin.frame = frame.place;
+            Table table = [Families tableWith:frame];
+            kin.table = table.place;
+            if (table.place != 0) {
+                // its first turn begins there, on a stack that is empty: what xv6 calls the context, 14 registers
+                Word *returnsTo = [Word at:place + 96];
+                returnsTo.value = [FamilyMemory begin];
+                Word *stack = [Word at:place + 104];
+                stack.value = kin.stack + PAGE;
+                for (UInt64 r = 2; r < 14; r++) {
+                    Word *other = [Word at:place + 96 + 8 * r];
+                    other.value = 0;
+                }
+                return process;
+            }
+        }
+        [Families giveUp:process];
+        break;
+    }
+    return (Process){.place = 0};
+}
+
++ (void)makeFirst
+{
+    Process process = [Families make];
+    UInt64 place = process.place;
+    FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
+    words.first = place;
+    [FamilyMemory giveRootTo:place];
+    [[process lock] hold:^{ return [Families letRun:place]; }];
+}
+
++ (BOOL)grow:(Int64)count
+{
+    Process me = [Process running];
+    KinWords *kin = [KinWords at:me.place];
+    UInt64 size = kin.size;
+    if (count > 0) {
+        UInt64 more = (UInt64)count;
+        if (size + more > FRAME) { return NO; }
+        size = [Tables grow:[me table] from:size to:size + more with:WRITES];
+        if (size == 0) { return NO; }
+    } else {
+        UInt64 less = (UInt64)(-count);
+        // more than there is: nothing happens, as in xv6
+        if (less <= size) { size = [Tables shrink:[me table] from:size to:size - less]; }
+    }
+    kin.size = size;
+    return YES;
+}
+
+/// Only for who has the lock of the families, as the next three.
++ (UInt64)make:(UInt64)child childOf:(UInt64)parent
+{
+    KinWords *kin = [KinWords at:child];
+    kin.parent = parent;
+    return 0;
+}
+
++ (UInt64)fork
+{
+    Process me = [Process running];
+    KinWords *mine = [KinWords at:me.place];
+    Process child = [Families make];
+    if (child.place == 0) { return 0; }
+    KinWords *its = [KinWords at:child.place];
+    UInt64 size = mine.size;
+    if (![Tables copy:[me table] to:[child table] size:size]) {
+        [Families giveUp:child];
+        return 0;
+    }
+    its.size = size;
+    // it goes on where this one does, but gets 0 as the answer
+    Bytes registers = {.place = its.frame};
+    [registers copy:FRAME_BYTES from:(Bytes){.place = mine.frame}];
+    Word *answer = [Word at:its.frame + 112];
+    answer.value = 0;
+    [FamilyMemory shareFilesOf:me.place with:child.place];
+
+    UInt64 number = [child number];         // it may have ended as soon as it runs
+    UInt64 place = child.place;
+    UInt64 parent = me.place;
+    Lock families = [Families lock];
+    [families hold:^{ return [Families make:place childOf:parent]; }];
+    [[child lock] hold:^{ return [Families letRun:place]; }];
+    return number;
+}
+
++ (void)giveChildrenAway:(UInt64)parent
+{
+    FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
+    UInt64 first = words.first;
+    BOOL any = NO;
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        KinWords *kin = [KinWords at:[Processes at:i].place];
+        if (kin.parent == parent) {
+            kin.parent = first;
+            any = YES;
+        }
+    }
+    if (any) { [Processes wakeAllFor:first]; }
+}
+
++ (void)endWith:(UInt64)result
+{
+    Process me = [Process running];
+    FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
+    if (me.place == words.first) { [FamilyMemory stopFor:FIRST_ENDS]; }
+    [FamilyMemory leaveFilesOf:me.place];
+
+    // These two locks are not one inside of the other, so `hold:` does not do. The parent is woken before this one has ended, and must not
+    // look until it has: it needs the lock of the families for that. And this one may only be cleared away when it is off its stack, for
+    // which its own lock is needed: who runs next gives that back.
+    Lock families = [Families lock];
+    [Locks take:families];
+    [Families giveChildrenAway:me.place];
+    KinWords *kin = [KinWords at:me.place];
+    [Processes wakeAllFor:kin.parent];
+    [Locks take:[me lock]];
+    ProcessWords *state = [ProcessWords at:me.place];
+    state.result = (UInt32)result;
+    state.state = HAS_ENDED;
+    [Locks give:families];
+    [ProcessMemory letOthersRun];
+    [FamilyMemory stopFor:RUNS_AFTER_ITS_END];
+}
+
+/// For who has the lock of the child, too: its number if it has ended, and then it is cleared away.
++ (UInt64)collect:(UInt64)child for:(Process)parent to:(UInt64)address
+{
+    ProcessWords *words = [ProcessWords at:child];
+    if (words.state != HAS_ENDED) { return ALL_RUN; }
+    UInt64 number = words.number;
+    if (address != 0) {
+        Bytes result = {.place = child + 44};
+        if (![Tables to:(Address){.value = address} in:[parent table] size:[parent size] from:result count:4]) { return NO_CHILD; }
+    }
+    KinWords *kin = [KinWords at:child];
+    kin.parent = 0;
+    [Families clear:child];
+    return number;
+}
+
++ (UInt64)lookFor:(Process)parent to:(UInt64)address
+{
+    BOOL any = NO;
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Process child = [Processes at:i];
+        UInt64 place = child.place;
+        KinWords *kin = [KinWords at:place];
+        if (kin.parent != parent.place) { continue; }
+        any = YES;
+        // with its lock it cannot be on the way out any more
+        UInt64 found = [[child lock] hold:^{ return [Families collect:place for:parent to:address]; }];
+        if (found != ALL_RUN) { return found; }
+    }
+    if (!any || [parent isKilled]) { return NO_CHILD; }
+    [Processes prepareToWaitFor:parent.place];
+    return ALL_RUN;
+}
+
++ (UInt64)waitWritingTo:(UInt64)address
+{
+    Process me = [Process running];
+    Lock families = [Families lock];
+    UInt64 found = [families hold:^{ return [Families lookFor:me to:address]; }];
+    while (found == ALL_RUN) {
+        [Processes sleep];
+        found = [families hold:^{ return [Families lookFor:me to:address]; }];
+    }
+    return found == NO_CHILD ? 0 : found;
+}
+
+@end
