@@ -290,46 +290,79 @@ pop_off(void)
 }
 
 // wyve/Processes.wyv
-uint64
-process_table(void)
-{
-  return (uint64)myproc()->pagetable;
-}
+#define AT(member, place) (__builtin_offsetof(struct proc, member) == place)
+_Static_assert(AT(state, 24) && AT(chan, 32) && AT(killed, 40) && AT(xstate, 44) && AT(pid, 48) && AT(sz, 72) && AT(pagetable, 80) &&
+                   sizeof(struct proc) == 360 && NPROC == 64 && SLEEPING == 2 && RUNNABLE == 3 && __builtin_offsetof(struct cpu, proc) == 0,
+               "struct proc");
+
+void Processes_kill_(uint64);
+_Bool Processes_isKilled_(uint64);
+void Processes_prepareToWaitFor_(uint64);
+void Processes_sleep(void);
+void Processes_yield(void);
+void Processes_wakeAllFor_(uint64);
+_Bool Processes_killNumber_(uint64);
+
+extern struct proc proc[NPROC];
 
 uint64
-process_size(void)
+process_first(void)
 {
-  return myproc()->sz;
-}
-
-uint64
-process_number(void)
-{
-  return myproc()->pid;
-}
-
-_Bool
-process_is_killed(void)
-{
-  return killed(myproc()) != 0;
+  return (uint64)proc;
 }
 
 void
-process_prepare(uint64 what)
+process_switch(void)
 {
-  sleep_prepare((void *)what);
+  sched();
 }
 
 void
-process_sleep(void)
+process_panic(void)
 {
-  sleep();
+  panic("sleep_prepare: zero chan");
 }
 
 void
-process_wake(uint64 what)
+sleep_prepare(void *chan)
 {
-  wakeup((void *)what);
+  Processes_prepareToWaitFor_((uint64)chan);
+}
+
+void
+sleep(void)
+{
+  Processes_sleep();
+}
+
+void
+yield(void)
+{
+  Processes_yield();
+}
+
+void
+wakeup(void *chan)
+{
+  Processes_wakeAllFor_((uint64)chan);
+}
+
+int
+kkill(int pid)
+{
+  return Processes_killNumber_((uint)pid) ? 0 : -1;
+}
+
+void
+setkilled(struct proc *p)
+{
+  Processes_kill_((uint64)p);
+}
+
+int
+killed(struct proc *p)
+{
+  return Processes_isKilled_((uint64)p);
 }
 
 // wyve/SleepLocks.wyv

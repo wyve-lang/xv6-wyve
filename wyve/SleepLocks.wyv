@@ -47,11 +47,11 @@
 {
     SleepLockWords *words = [SleepLockWords at:place];
     if (words.isTaken != 0) {
-        [Process prepareToWaitFor:place];
+        [Processes prepareToWaitFor:place];
         return 0;
     }
     words.isTaken = 1;
-    words.process = (UInt32)[Process number];
+    words.process = (UInt32)[[Process running] number];
     return 1;
 }
 
@@ -61,7 +61,7 @@
     SleepLockWords *words = [SleepLockWords at:place];
     words.isTaken = 0;
     words.process = 0;
-    [Process wakeAllFor:place];
+    [Processes wakeAllFor:place];
     return 0;
 }
 
@@ -69,14 +69,14 @@
 + (UInt64)isMine:(UInt64)place
 {
     SleepLockWords *words = [SleepLockWords at:place];
-    return words.isTaken != 0 && words.process == [Process number] ? 1 : 0;
+    return words.isTaken != 0 && words.process == [[Process running] number] ? 1 : 0;
 }
 
 + (void)take:(SleepLock)lock
 {
     Lock inner = [lock lock];
     UInt64 place = lock.place;
-    while ([inner hold:^{ return [SleepLocks tryToTake:place]; }] == 0) { [Process sleep]; }
+    while ([inner hold:^{ return [SleepLocks tryToTake:place]; }] == 0) { [Processes sleep]; }
 }
 
 + (void)give:(SleepLock)lock

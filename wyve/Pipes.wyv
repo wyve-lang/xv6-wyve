@@ -88,10 +88,10 @@ const UInt64 FAR = NO_USE - 1;
     PipeWords *words = [PipeWords at:place];
     if (writing) {
         words.hasWriter = 0;
-        [Process wakeAllFor:[pipe forReaders]];
+        [Processes wakeAllFor:[pipe forReaders]];
     } else {
         words.hasReader = 0;
-        [Process wakeAllFor:[pipe forWriters]];
+        [Processes wakeAllFor:[pipe forWriters]];
     }
     return words.hasReader == 0 && words.hasWriter == 0 ? 1 : 0;
 }
@@ -101,14 +101,15 @@ const UInt64 FAR = NO_USE - 1;
 {
     Pipe pipe = {.place = place};
     PipeWords *words = [PipeWords at:place];
-    Table table = {.place = [Process tablePlace]};
-    UInt64 size = [Process size];
+    Process me = [Process running];
+    Table table = [me table];
+    UInt64 size = [me size];
     UInt64 i = done;
     while (i < count) {
-        if (words.hasReader == 0 || [Process isKilled]) { return NO_USE; }
+        if (words.hasReader == 0 || [[Process running] isKilled]) { return NO_USE; }
         if ([Pipes waitingIn:place] == ROOM) {
-            [Process wakeAllFor:[pipe forReaders]];
-            [Process prepareToWaitFor:[pipe forWriters]];
+            [Processes wakeAllFor:[pipe forReaders]];
+            [Processes prepareToWaitFor:[pipe forWriters]];
             return i | WAITS;
         }
         UInt32 put = words.put;
@@ -119,7 +120,7 @@ const UInt64 FAR = NO_USE - 1;
         words.put = [Pipes next:put];
         i += 1;
     }
-    [Process wakeAllFor:[pipe forReaders]];
+    [Processes wakeAllFor:[pipe forReaders]];
     return i;
 }
 
@@ -129,12 +130,13 @@ const UInt64 FAR = NO_USE - 1;
     Pipe pipe = {.place = place};
     PipeWords *words = [PipeWords at:place];
     if (count > 0 && [Pipes waitingIn:place] == 0 && words.hasWriter != 0) {
-        if ([Process isKilled]) { return NO_USE; }
-        [Process prepareToWaitFor:[pipe forReaders]];
+        if ([[Process running] isKilled]) { return NO_USE; }
+        [Processes prepareToWaitFor:[pipe forReaders]];
         return WAITS;
     }
-    Table table = {.place = [Process tablePlace]};
-    UInt64 size = [Process size];
+    Process me = [Process running];
+    Table table = [me table];
+    UInt64 size = [me size];
     UInt64 i = 0;
     while (i < count && [Pipes waitingIn:place] > 0) {
         UInt32 taken = words.taken;
@@ -145,7 +147,7 @@ const UInt64 FAR = NO_USE - 1;
         words.taken = [Pipes next:taken];
         i += 1;
     }
-    [Process wakeAllFor:[pipe forWriters]];
+    [Processes wakeAllFor:[pipe forWriters]];
     return i;
 }
 
@@ -163,7 +165,7 @@ const UInt64 FAR = NO_USE - 1;
     UInt64 all = count > 0 ? (UInt64)count : 0;
     UInt64 far = [lock hold:^{ return [Pipes put:place from:address done:0 count:all]; }];
     while ((far & WAITS) != 0) {
-        [Process sleep];
+        [Processes sleep];
         UInt64 done = far & FAR;
         far = [lock hold:^{ return [Pipes put:place from:address done:done count:all]; }];
     }
@@ -177,7 +179,7 @@ const UInt64 FAR = NO_USE - 1;
     UInt64 all = count > 0 ? (UInt64)count : 0;
     UInt64 far = [lock hold:^{ return [Pipes take:place to:address count:all]; }];
     while (far == WAITS) {
-        [Process sleep];
+        [Processes sleep];
         far = [lock hold:^{ return [Pipes take:place to:address count:all]; }];
     }
     return far == NO_USE ? -1 : (Int64)far;

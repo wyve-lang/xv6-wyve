@@ -1,22 +1,233 @@
-// What the rest asks of the process that is running. It is still in C: xv6's `proc.c`.
+// Processes: which one is running, and how one waits for something and is woken. In place of a part of xv6's `proc.c`, which has the rest.
+#import "Locks.wyv"
 #import "Tables.wyv"
 
-@interface Process : CLibrary
-@symbol("process_table")
-+ (UInt64)tablePlace;
-@symbol("process_size")
-+ (UInt64)size;
-@symbol("process_number")
-+ (UInt64)number;
+@interface ProcessMemory : CLibrary
+/// Where the first process is. There are `MOST_PROCESSES` of them, one after the other.
+@symbol("process_first")
++ (UInt64)first;
+/// Another process goes on, and this one when its turn has come again: that returns then. Only for who has the lock of the process that is
+/// running, and no other. In between the lock is given back and taken again.
+@symbol("process_switch")
++ (void)letOthersRun;
+@symbol("process_panic")
++ (void)stopForNothing;
+@end
+
+/// How many processes there can be, and how many bytes xv6's `struct proc` has
+const UInt64 MOST_PROCESSES = 64;
+const UInt64 PROCESS_BYTES = 360;
+
+/// What a process does, as in xv6's `enum procstate`
+const UInt32 SLEEPS = 2;
+const UInt32 WANTS_TO_RUN = 3;
+
+/// xv6's `struct proc`, as far as it is needed here. Only for who has its lock:
+@interface ProcessWords : Device
+@offset(24)
+@property UInt32 state;
+@offset(32)
+@property UInt64 waitsFor;      // any number that who wakes it says, too, or 0
+@property UInt32 isKilled;
+@property UInt32 result;
+@property UInt32 number;
+@end
+
+/// What only the process itself uses, so that no lock is needed
+@interface ProcessOwnWords : Device
+@offset(72)
+@property UInt64 size;
+@property UInt64 table;
+@end
+
+/// The begin of xv6's `struct cpu`
+@interface ProcessorWords : Device
+@property UInt64 process;
+@end
+
+/// A process, by its `struct proc`.
+@interface Process : Struct
+@property (readonly) UInt64 place;
+/// The one that is running here
++ (Process)running;
+- (Lock)lock;
+- (UInt64)number;
 /// Has somebody asked it to end?
-@symbol("process_is_killed")
-+ (BOOL)isKilled;
-/// It is about to wait for `what`, which is any number that who wakes it says, too. With this said, nobody who wakes it is missed.
-@symbol("process_prepare")
+- (BOOL)isKilled;
+/// Only for the process itself, as the size
+- (Table)table;
+- (UInt64)size;
+@end
+
+@interface Processes
++ (Process)at:(UInt64)index;
+/// The process that is running is about to wait for `what`. With this said, nobody who wakes it is missed.
 + (void)prepareToWaitFor:(UInt64)what;
-/// Others go on until somebody has woken it. No lock may be held.
-@symbol("process_sleep")
+/// Others go on until somebody has woken it, also if that was before this. No lock may be held.
 + (void)sleep;
-@symbol("process_wake")
 + (void)wakeAllFor:(UInt64)what;
+/// Others have a turn, and this process then goes on.
++ (void)yield;
++ (BOOL)isKilled:(Process)process;
+/// Asks it to end, which it does when it goes back to its own program.
++ (void)kill:(Process)process;
+/// The same for the one with that number, and it does not sleep any longer. `NO` if there is none.
++ (BOOL)killNumber:(UInt64)number;
+@end
+
+@implementation Process
+
++ (Process)running
+{
+    // without this it could be another processor by the time that it is read
+    [Locks holdInterrupts];
+    ProcessorWords *words = [ProcessorWords at:[Processors this]];
+    UInt64 place = words.process;
+    [Locks releaseInterrupts];
+    return (Process){.place = place};
+}
+
+- (Lock)lock { return (Lock){.place = self.place}; }
+
+- (UInt64)number
+{
+    ProcessWords *words = [ProcessWords at:self.place];
+    return words.number;
+}
+
+- (BOOL)isKilled
+{
+    UInt64 place = self.place;
+    return [[self lock] hold:^{ return [Processes killedAt:place]; }] != 0;
+}
+
+- (Table)table
+{
+    ProcessOwnWords *words = [ProcessOwnWords at:self.place];
+    return (Table){.place = words.table};
+}
+
+- (UInt64)size
+{
+    ProcessOwnWords *words = [ProcessOwnWords at:self.place];
+    return words.size;
+}
+
+@end
+
+@implementation Processes
+
++ (Process)at:(UInt64)index { return (Process){.place = [ProcessMemory first] + index * PROCESS_BYTES}; }
+
+/// These are only for who has the lock of the process.
++ (UInt64)killedAt:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    return words.isKilled;
+}
+
++ (UInt64)markAt:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    words.isKilled = 1;
+    return 0;
+}
+
++ (UInt64)at:(UInt64)place waitsFor:(UInt64)what
+{
+    ProcessWords *words = [ProcessWords at:place];
+    words.waitsFor = what;
+    return 0;
+}
+
++ (UInt64)sleepAt:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    if (words.waitsFor != 0) {
+        words.state = SLEEPS;
+        [ProcessMemory letOthersRun];
+    }
+    return 0;
+}
+
++ (UInt64)yieldAt:(UInt64)place
+{
+    ProcessWords *words = [ProcessWords at:place];
+    words.state = WANTS_TO_RUN;
+    [ProcessMemory letOthersRun];
+    return 0;
+}
+
+/// It may be on the way to sleep only: then it finds that it is woken already.
++ (UInt64)wakeAt:(UInt64)place for:(UInt64)what
+{
+    ProcessWords *words = [ProcessWords at:place];
+    if (words.waitsFor == what) {
+        words.waitsFor = 0;
+        if (words.state == SLEEPS) { words.state = WANTS_TO_RUN; }
+    }
+    return 0;
+}
+
+/// 1 if it has that number.
++ (UInt64)killAt:(UInt64)place ifNumber:(UInt64)number
+{
+    ProcessWords *words = [ProcessWords at:place];
+    if (words.number != number) { return 0; }
+    words.isKilled = 1;
+    if (words.state == SLEEPS) { words.state = WANTS_TO_RUN; }
+    return 1;
+}
+
++ (void)prepareToWaitFor:(UInt64)what
+{
+    if (what == 0) { [ProcessMemory stopForNothing]; }
+    Process me = [Process running];
+    UInt64 place = me.place;
+    [[me lock] hold:^{ return [Processes at:place waitsFor:what]; }];
+}
+
++ (void)sleep
+{
+    Process me = [Process running];
+    UInt64 place = me.place;
+    [[me lock] hold:^{ return [Processes sleepAt:place]; }];
+}
+
++ (void)yield
+{
+    Process me = [Process running];
+    UInt64 place = me.place;
+    [[me lock] hold:^{ return [Processes yieldAt:place]; }];
+}
+
++ (void)wakeAllFor:(UInt64)what
+{
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Process process = [Processes at:i];
+        UInt64 place = process.place;
+        [[process lock] hold:^{ return [Processes wakeAt:place for:what]; }];
+    }
+}
+
++ (BOOL)isKilled:(Process)process { return [process isKilled]; }
+
++ (void)kill:(Process)process
+{
+    Lock lock = [process lock];
+    UInt64 place = process.place;
+    [lock hold:^{ return [Processes markAt:place]; }];
+}
+
++ (BOOL)killNumber:(UInt64)number
+{
+    if (number == 0) { return NO; }         // that is a place where no process is
+    for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
+        Process process = [Processes at:i];
+        UInt64 place = process.place;
+        if ([[process lock] hold:^{ return [Processes killAt:place ifNumber:number]; }] != 0) { return YES; }
+    }
+    return NO;
+}
+
 @end
