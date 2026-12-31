@@ -357,12 +357,6 @@ blocks_name(void)
 }
 
 void
-blocks_move(uint64 b, _Bool writing)
-{
-  virtio_disk_rw((struct buf *)b, writing);
-}
-
-void
 blocks_panic(uint64 reason)
 {
   static char *why[] = {"bget: no buffers", "bwrite", "brelse"};
@@ -741,4 +735,38 @@ void
 consoleinit(void)
 {
   Console_start();
+}
+
+// wyve/Drive.wyv
+static _Alignas(16) char drive[1024];
+_Static_assert(VIRTIO0 == 0x10001000 && BSIZE % 512 == 0, "the disk");
+
+void Drive_start(void);
+
+uint64
+drive_place(void)
+{
+  return (uint64)drive;
+}
+
+uint64
+drive_name(void)
+{
+  return (uint64)"virtio_disk";
+}
+
+void
+drive_panic(uint64 reason)
+{
+  static char *why[] = {
+      "could not find virtio disk", "virtio disk FEATURES_OK unset", "virtio disk should not be ready", "virtio disk max queue too short",
+      "virtio_disk_intr status", "virtio_disk_intr",
+  };
+  panic(why[reason]);
+}
+
+void
+virtio_disk_init(void)
+{
+  Drive_start();
 }

@@ -1,9 +1,10 @@
 // Blocks of the disk that are in memory: the last ones that were used stay there, and one process at a time has a block. In place of xv6's `bio.c`.
+#import "Drive.wyv"
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "SleepLocks.wyv"
 
-/// What xv6 has in C: the memory for the blocks, and the disk.
+/// What xv6 has in C: the memory for the blocks.
 @interface Disk : CLibrary
 /// The lock for the list of blocks
 @symbol("blocks_lock")
@@ -17,9 +18,6 @@
 + (UInt64)count;
 @symbol("blocks_name")
 + (UInt64)name;
-/// Reads the block at `place` from the disk, or writes it there. The process sleeps until that is done.
-@symbol("blocks_move")
-+ (void)move:(UInt64)place writing:(BOOL)writing;
 @symbol("blocks_panic")
 + (void)stopFor:(UInt64)reason;
 @end
@@ -185,7 +183,7 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
     [SleepLocks take:[block lock]];
     BlockWords *words = [BlockWords at:place];
     if (words.isRead == 0) {
-        [Disk move:place writing:NO];
+        [Drive move:[block bytes] count:BLOCK sector:number * (BLOCK / SECTOR) writing:NO];
         words.isRead = 1;
     }
     return block;
@@ -202,7 +200,7 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 + (void)write:(Block)block
 {
     if (![SleepLocks has:[block lock]]) { [Disk stopFor:WRITTEN_BY_ANOTHER]; }
-    [Disk move:block.place writing:YES];
+    [Drive move:[block bytes] count:BLOCK sector:[block number] * (BLOCK / SECTOR) writing:YES];
 }
 
 + (void)give:(Block)block

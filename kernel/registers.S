@@ -69,3 +69,9 @@ trap_leave:
         li a2, TRAMPOLINE
         add a1, a1, a2
         jr a1
+
+# what was written to memory and to devices before is there before what follows
+.globl device_fence
+device_fence:
+        fence iorw, iorw
+        ret

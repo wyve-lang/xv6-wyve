@@ -4,7 +4,7 @@
 [Wyve](https://github.com/wyve-lang/wyve), one file at a time. After each file it still has to pass xv6's own tests, `usertests`, and
 the programs that run on it stay in C as they are.
 
-What is still C: the start of the kernel, the disk, and what the kernel itself prints.
+What is still C: the start of the kernel, and what the kernel itself prints.
 
 | In Wyve | In place of |
 |---|---|
@@ -26,6 +26,7 @@ What is still C: the start of the kernel, the disk, and what the kernel itself p
 | [`wyve/Programs.wyv`](wyve/Programs.wyv): how a program from the disk begins | `kernel/exec.c` |
 | [`wyve/Clock.wyv`](wyve/Clock.wyv): the time, and waiting for it to pass | a part of `kernel/trap.c` |
 | [`wyve/Traps.wyv`](wyve/Traps.wyv): the way into the kernel for system calls and interrupts, and back | the rest of it |
+| [`wyve/Drive.wyv`](wyve/Drive.wyv): the disk, by virtio | `kernel/virtio_disk.c` |
 | [`wyve/Interrupts.wyv`](wyve/Interrupts.wyv): which device interrupts | `kernel/plic.c` |
 | [`wyve/Serial.wyv`](wyve/Serial.wyv): the serial port | `kernel/uart.c` |
 | [`wyve/Console.wyv`](wyve/Console.wyv): what is typed, line by line, and what programs print | `kernel/console.c` |
