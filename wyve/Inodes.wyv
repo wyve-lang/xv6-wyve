@@ -1,0 +1,470 @@
+// Inodes: a file or a folder without its name. In place of a part of xv6's `fs.c`.
+//
+// The disk has a record of each, by its number. Those that somebody uses are in memory as well, one place for each, with a lock that who
+// works with it holds. When nobody uses one any more, and no folder has it either, it is free again, and so are its blocks.
+#import "Blocks.wyv"
+#import "Locks.wyv"
+#import "Logs.wyv"
+#import "Pages.wyv"
+#import "Processes.wyv"
+#import "SleepLocks.wyv"
+#import "Space.wyv"
+#import "Tables.wyv"
+
+/// How many inodes can be in memory, and the bytes of xv6's `struct inode`
+const UInt64 MOST_INODES = 50;
+const UInt64 INODE_BYTES = 136;
+
+/// The bytes of a record, and how many a block has
+const UInt64 RECORD = 64;
+const UInt64 RECORDS = BLOCK / RECORD;
+
+/// A file has the numbers of its first blocks in its record, and one more block with the numbers of the others.
+const UInt64 IN_RECORD = 12;
+const UInt64 IN_BLOCK = BLOCK / 4;
+const UInt64 MOST_BLOCKS = IN_RECORD + IN_BLOCK;
+
+/// The begin of xv6's `struct inode`. These are for who has the lock of the table,
+@interface InodeWords : Device
+@property UInt32 disk;
+@property UInt32 number;
+@property UInt32 users;
+@offset(64)
+@property UInt32 isRead;        // and this, and the record that follows it, for who has the lock of the inode
+@end
+
+/// What the disk says of an inode, by where it is: on a block, or in memory, where it looks the same.
+@interface Record : Struct
+@property (readonly) UInt64 place;
+- (Bytes)bytes;
+/// What it is, or 0 for one that is free
+- (UInt64)kind;
+- (void)setKind:(UInt64)kind;
+/// In how many folders it is
+- (UInt64)links;
+- (UInt64)size;
+- (void)setSize:(UInt64)size;
+/// The number of its `index`th block, or 0. The last one is for the block with more numbers.
+- (UInt64)blockAt:(UInt64)index;
+- (void)setBlock:(UInt64)number at:(UInt64)index;
+@end
+
+/// An inode in memory, by its `struct inode`.
+@interface Inode : Struct
+@property (readonly) UInt64 place;
+- (BOOL)isThere;
+- (SleepLock)lock;
+- (Record)record;
+- (UInt64)disk;
+- (UInt64)number;
+@end
+
+/// Bytes that go to a file or come from it: of the kernel, or of the process that is running.
+@interface Buffer : Struct
+@property (readonly) BOOL isOfProcess;
+@property (readonly) UInt64 place;
+/// `NO` if the process may not use what is there
+- (BOOL)set:(Bytes)from after:(UInt64)done count:(UInt64)count;
+- (BOOL)get:(Bytes)to after:(UInt64)done count:(UInt64)count;
+@end
+
+@interface Inodes
++ (void)start;
+/// Frees what nobody has any more, and only was not freed as the machine stopped.
++ (void)reclaimOf:(UInt64)disk;
+/// One that was free, or one that is not there.
++ (Inode)makeKind:(UInt64)kind of:(UInt64)disk;
+/// It is in memory until everybody who found it leaves it. This does not look at the disk yet.
++ (Inode)find:(UInt64)number of:(UInt64)disk;
++ (Inode)share:(Inode)inode;
+/// Only within a call of the log, as this may free it.
++ (void)leave:(Inode)inode;
+/// Nobody else works with it in between. After `take:` its record is there.
++ (void)take:(Inode)inode;
++ (void)give:(Inode)inode;
+
+/// The others are only for who has it.
++ (void)writeRecord:(Inode)inode;
+/// Frees all its blocks.
++ (void)empty:(Inode)inode;
+/// How many bytes were read, or -1.
++ (Int64)read:(Inode)inode to:(Buffer)buffer from:(UInt64)start count:(UInt64)count;
+/// How many were written, which are less than `count` if something went wrong, or -1.
++ (Int64)write:(Inode)inode from:(Buffer)buffer at:(UInt64)start count:(UInt64)count;
+@end
+
+@implementation Record
+
+- (Bytes)bytes { return (Bytes){.place = self.place}; }
+
+- (UInt64)kind { return [[self bytes] halfAt:0]; }
+
+- (void)setKind:(UInt64)kind { [[self bytes] setHalf:kind at:0]; }
+
+- (UInt64)links { return [[self bytes] halfAt:6]; }
+
+- (UInt64)size { return [[self bytes] numberAt:8]; }
+
+- (void)setSize:(UInt64)size { [[self bytes] setNumber:size at:8]; }
+
+- (UInt64)blockAt:(UInt64)index { return [[self bytes] numberAt:12 + 4 * index]; }
+
+- (void)setBlock:(UInt64)number at:(UInt64)index { [[self bytes] setNumber:number at:12 + 4 * index]; }
+
+@end
+
+@implementation Inode
+
+- (BOOL)isThere { return self.place != 0; }
+
+- (SleepLock)lock { return (SleepLock){.place = self.place + 16}; }
+
+- (Record)record { return (Record){.place = self.place + 68}; }
+
+- (UInt64)disk
+{
+    InodeWords *words = [InodeWords at:self.place];
+    return words.disk;
+}
+
+- (UInt64)number
+{
+    InodeWords *words = [InodeWords at:self.place];
+    return words.number;
+}
+
+@end
+
+@implementation Buffer
+
+- (BOOL)set:(Bytes)from after:(UInt64)done count:(UInt64)count
+{
+    if (!self.isOfProcess) {
+        [(Bytes){.place = self.place + done} copy:count from:from];
+        return YES;
+    }
+    Process me = [Process running];
+    Address address = {.value = self.place};
+    if (![address hasAfter:done]) { return NO; }
+    return [Tables to:[address after:done] in:[me table] size:[me size] from:from count:count];
+}
+
+- (BOOL)get:(Bytes)to after:(UInt64)done count:(UInt64)count
+{
+    if (!self.isOfProcess) {
+        [to copy:count from:(Bytes){.place = self.place + done}];
+        return YES;
+    }
+    Process me = [Process running];
+    Address address = {.value = self.place};
+    if (![address hasAfter:done]) { return NO; }
+    return [Tables from:[address after:done] in:[me table] size:[me size] to:to count:count];
+}
+
+@end
+
+@interface InodeMemory : CLibrary
+/// The lock of the table, and the inodes after it
+@symbol("inode_table")
++ (UInt64)table;
+@symbol("inode_name")
++ (UInt64)name;
+@end
+
+@implementation Inodes
+
+/// For who uses which inode
++ (Lock)lock { return (Lock){.place = [InodeMemory table]}; }
+
++ (Inode)at:(UInt64)index { return (Inode){.place = [InodeMemory table] + 24 + index * INODE_BYTES}; }
+
+/// The block that has the record with that number, and where it is there
++ (UInt64)blockOf:(UInt64)number
+{
+    DiskWords *words = [DiskWords at:[DiskMemory words]];
+    return words.inodeStart + number / RECORDS;
+}
+
++ (Record)record:(UInt64)number in:(Block)block { return (Record){.place = [block bytes].place + number % RECORDS * RECORD}; }
+
++ (void)start
+{
+    [Locks start:[Inodes lock] named:[InodeMemory name]];
+    for (UInt64 i = 0; i < MOST_INODES; i++) {
+        Inode inode = [Inodes at:i];
+        [SleepLocks start:[inode lock] named:[InodeMemory name]];
+    }
+}
+
++ (void)reclaimOf:(UInt64)disk
+{
+    DiskWords *words = [DiskWords at:[DiskMemory words]];
+    UInt64 count = words.inodes;
+    for (UInt64 number = 1; number < count; number++) {
+        UInt64 isOrphan = [Blocks with:[Inodes blockOf:number] of:disk do:^(Block block) {
+            Record record = [Inodes record:number in:block];
+            return [record kind] != 0 && [record links] == 0 ? 1 : 0;
+        }];
+        if (isOrphan == 0) { continue; }
+        [DiskMemory sayOrphan:number];
+        Inode inode = [Inodes find:number of:disk];
+        [Logs beginCall];
+        // its record has to be in memory for `leave:` to see that nobody has it
+        [Inodes take:inode];
+        [Inodes give:inode];
+        [Inodes leave:inode];
+        [Logs endCall];
+    }
+}
+
++ (Inode)makeKind:(UInt64)kind of:(UInt64)disk
+{
+    DiskWords *words = [DiskWords at:[DiskMemory words]];
+    UInt64 count = words.inodes;
+    for (UInt64 number = 1; number < count; number++) {
+        UInt64 isMine = [Blocks with:[Inodes blockOf:number] of:disk do:^(Block block) {
+            Record record = [Inodes record:number in:block];
+            if ([record kind] != 0) { return 0; }
+            [[record bytes] clear:RECORD];
+            [record setKind:kind];
+            [Logs write:block];
+            return 1;
+        }];
+        if (isMine != 0) { return [Inodes find:number of:disk]; }
+    }
+    [DiskMemory sayFull:INODES];
+    return (Inode){.place = 0};
+}
+
+/// Where it is, with one user more, or 0 if there is no room. Only for who has the lock of the table, as the next three.
++ (UInt64)look:(UInt64)number of:(UInt64)disk
+{
+    UInt64 empty = 0;
+    for (UInt64 i = 0; i < MOST_INODES; i++) {
+        UInt64 place = [Inodes at:i].place;
+        InodeWords *words = [InodeWords at:place];
+        UInt32 users = words.users;
+        if (users > 0 && words.disk == disk && words.number == number) {
+            words.users = users + 1;
+            return place;
+        }
+        if (empty == 0 && users == 0) { empty = place; }
+    }
+    if (empty != 0) {
+        InodeWords *words = [InodeWords at:empty];
+        words.disk = (UInt32)disk;
+        words.number = (UInt32)number;
+        words.users = 1;
+        words.isRead = 0;
+    }
+    return empty;
+}
+
++ (UInt64)addUser:(UInt64)place
+{
+    InodeWords *words = [InodeWords at:place];
+    words.users = words.users + 1;
+    return 0;
+}
+
++ (UInt64)removeUser:(UInt64)place
+{
+    InodeWords *words = [InodeWords at:place];
+    words.users = words.users - 1;
+    return 0;
+}
+
+/// 1 if nobody else uses it and no folder has it: then it is taken, too, for which this does not have to wait, as nobody can have it.
++ (UInt64)takeIfLast:(Inode)inode
+{
+    InodeWords *words = [InodeWords at:inode.place];
+    if (words.users != 1 || words.isRead == 0 || [[inode record] links] != 0) { return 0; }
+    [SleepLocks take:[inode lock]];
+    return 1;
+}
+
++ (Inode)find:(UInt64)number of:(UInt64)disk
+{
+    Lock table = [Inodes lock];
+    UInt64 place = [table hold:^{ return [Inodes look:number of:disk]; }];
+    if (place == 0) { [DiskMemory stopFor:NO_INODE_IN_MEMORY]; }
+    return (Inode){.place = place};
+}
+
++ (Inode)share:(Inode)inode
+{
+    Lock table = [Inodes lock];
+    UInt64 place = inode.place;
+    [table hold:^{ return [Inodes addUser:place]; }];
+    return inode;
+}
+
++ (void)leave:(Inode)inode
+{
+    Lock table = [Inodes lock];
+    UInt64 place = inode.place;
+    // as soon as it has no user it may become another one
+    UInt64 number = [inode number];
+    UInt64 disk = [inode disk];
+    UInt64 isLast = [table hold:^{ return [Inodes takeIfLast:inode]; }];
+    if (isLast != 0) {
+        [Inodes empty:inode];
+        InodeWords *words = [InodeWords at:place];
+        words.isRead = 0;
+        [SleepLocks give:[inode lock]];
+    }
+    [table hold:^{ return [Inodes removeUser:place]; }];
+    if (isLast != 0) {
+        // only now, or somebody could get the number while it is still here
+        [Blocks with:[Inodes blockOf:number] of:disk do:^(Block block) {
+            Record record = [Inodes record:number in:block];
+            [record setKind:0];
+            [Logs write:block];
+            return 0;
+        }];
+    }
+}
+
++ (void)take:(Inode)inode
+{
+    if (![inode isThere]) { [DiskMemory stopFor:LOCKS_NOTHING]; }
+    InodeWords *words = [InodeWords at:inode.place];
+    if (words.users < 1) { [DiskMemory stopFor:LOCKS_NOTHING]; }
+    [SleepLocks take:[inode lock]];
+    if (words.isRead != 0) { return; }
+    UInt64 number = [inode number];
+    Record here = [inode record];
+    [Blocks with:[Inodes blockOf:number] of:[inode disk] do:^(Block block) {
+        Record there = [Inodes record:number in:block];
+        [[here bytes] copy:RECORD from:[there bytes]];
+        return 0;
+    }];
+    words.isRead = 1;
+    if ([here kind] == 0) { [DiskMemory stopFor:INODE_WITHOUT_KIND]; }
+}
+
++ (void)give:(Inode)inode
+{
+    if (![inode isThere] || ![SleepLocks has:[inode lock]]) { [DiskMemory stopFor:UNLOCKS_WHAT_IT_HAS_NOT]; }
+    [SleepLocks give:[inode lock]];
+}
+
++ (void)writeRecord:(Inode)inode
+{
+    UInt64 number = [inode number];
+    Record here = [inode record];
+    [Blocks with:[Inodes blockOf:number] of:[inode disk] do:^(Block block) {
+        Record there = [Inodes record:number in:block];
+        [[there bytes] copy:RECORD from:[here bytes]];
+        [Logs write:block];
+        return 0;
+    }];
+}
+
+/// The block of the disk with the `index`th 1024 bytes, or 0 if there is none. `making`: then it gets one, if one is free.
++ (UInt64)blockAt:(UInt64)index of:(Inode)inode making:(BOOL)making
+{
+    if (index >= MOST_BLOCKS) { [DiskMemory stopFor:BEHIND_THE_LAST_BLOCK]; }
+    Record record = [inode record];
+    UInt64 disk = [inode disk];
+    UInt64 first = index < IN_RECORD ? index : IN_RECORD;
+    UInt64 number = [record blockAt:first];
+    if (number == 0 && making) {
+        number = [Space takeFrom:disk];
+        [record setBlock:number at:first];
+    }
+    if (number == 0 || index < IN_RECORD) { return number; }
+
+    UInt64 offset = 4 * (index - IN_RECORD);
+    return [Blocks with:number of:disk do:^(Block block) {
+        UInt64 there = [[block bytes] numberAt:offset];
+        if (there != 0 || !making) { return there; }
+        UInt64 new = [Space takeFrom:disk];
+        if (new != 0) {
+            [[block bytes] setNumber:new at:offset];
+            [Logs write:block];
+        }
+        return new;
+    }];
+}
+
++ (void)empty:(Inode)inode
+{
+    Record record = [inode record];
+    UInt64 disk = [inode disk];
+    for (UInt64 i = 0; i < IN_RECORD; i++) {
+        UInt64 number = [record blockAt:i];
+        if (number == 0) { continue; }
+        [Space give:number of:disk];
+        [record setBlock:0 at:i];
+    }
+    UInt64 more = [record blockAt:IN_RECORD];
+    if (more != 0) {
+        [Blocks with:more of:disk do:^(Block block) {
+            for (UInt64 i = 0; i < IN_BLOCK; i++) {
+                UInt64 number = [[block bytes] numberAt:4 * i];
+                if (number != 0) { [Space give:number of:disk]; }
+            }
+            return 0;
+        }];
+        [Space give:more of:disk];
+        [record setBlock:0 at:IN_RECORD];
+    }
+    [record setSize:0];
+    [Inodes writeRecord:inode];
+}
+
+/// How many bytes from `at` on are in one block, up to `left`.
++ (UInt64)partAt:(UInt64)at left:(UInt64)left
+{
+    UInt64 room = BLOCK - at % BLOCK;
+    return left < room ? left : room;
+}
+
++ (Int64)read:(Inode)inode to:(Buffer)buffer from:(UInt64)start count:(UInt64)count
+{
+    UInt64 size = [[inode record] size];
+    // xv6 counts with 32 bits, and takes what does not fit in them for a mistake
+    if (start > size || start + count > 0xffffffff) { return 0; }
+    UInt64 all = count < size - start ? count : size - start;
+    UInt64 disk = [inode disk];
+    UInt64 done = 0;
+    while (done < all) {
+        UInt64 at = start + done;
+        UInt64 part = [Inodes partAt:at left:all - done];
+        UInt64 number = [Inodes blockAt:at / BLOCK of:inode making:NO];
+        if (number == 0) { break; }
+        UInt64 went = [Blocks with:number of:disk do:^(Block block) {
+            return [buffer set:[[block bytes] after:at % BLOCK] after:done count:part] ? 1 : 0;
+        }];
+        if (went == 0) { return -1; }
+        done += part;
+    }
+    return (Int64)done;
+}
+
++ (Int64)write:(Inode)inode from:(Buffer)buffer at:(UInt64)start count:(UInt64)count
+{
+    Record record = [inode record];
+    if (start > [record size] || start + count > MOST_BLOCKS * BLOCK) { return -1; }
+    UInt64 disk = [inode disk];
+    UInt64 done = 0;
+    while (done < count) {
+        UInt64 at = start + done;
+        UInt64 part = [Inodes partAt:at left:count - done];
+        UInt64 number = [Inodes blockAt:at / BLOCK of:inode making:YES];
+        if (number == 0) { break; }
+        UInt64 went = [Blocks with:number of:disk do:^(Block block) {
+            BOOL all = [buffer get:[[block bytes] after:at % BLOCK] after:done count:part];
+            [Logs write:block];         // also if only some of it came
+            return all ? 1 : 0;
+        }];
+        if (went == 0) { break; }
+        done += part;
+    }
+    if (start + done > [record size]) { [record setSize:start + done]; }
+    [Inodes writeRecord:inode];         // also if it is as long as before: it may have got a block
+    return (Int64)done;
+}
+
+@end
