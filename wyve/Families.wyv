@@ -202,12 +202,12 @@ const UInt64 ALL_RUN = 1 << 41;
             kin.table = table.place;
             if (table.place != 0) {
                 // its first turn begins there, on a stack that is empty: what xv6 calls the context, 14 registers
-                Word *returnsTo = [Word at:place + 96];
+                Word *returnsTo = [Word at:place + PROCESS_REGISTERS];
                 returnsTo.value = [FamilyMemory begin];
-                Word *stack = [Word at:place + 104];
+                Word *stack = [Word at:place + PROCESS_REGISTERS + 8];
                 stack.value = kin.stack + PAGE;
                 for (UInt64 r = 2; r < 14; r++) {
-                    Word *other = [Word at:place + 96 + 8 * r];
+                    Word *other = [Word at:place + PROCESS_REGISTERS + 8 * r];
                     other.value = 0;
                 }
                 return process;
@@ -320,7 +320,7 @@ const UInt64 ALL_RUN = 1 << 41;
     state.result = (UInt32)result;
     state.state = HAS_ENDED;
     [Locks give:families];
-    [ProcessMemory letOthersRun];
+    [Processes letOthersRun];
     [FamilyMemory stopFor:RUNS_AFTER_ITS_END];
 }
 
