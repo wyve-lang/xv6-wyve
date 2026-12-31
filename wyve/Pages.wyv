@@ -1,5 +1,6 @@
 // Pages of memory, for the memory of processes, the stacks of the kernel, page tables and pipes. In place of xv6's `kalloc.c`.
 #import "Locks.wyv"
+#import "Stop.wyv"
 
 /// What stays in C for now, and what the linker knows.
 @interface Kernel : CLibrary
@@ -8,8 +9,6 @@
 + (UInt64)pagesLock;
 @symbol("kernel_end")
 + (UInt64)end;
-@symbol("kmem_bad")
-+ (void)stopForBadPage;
 /// As xv6's `memmove`
 @symbol("kernel_move")
 + (void)to:(UInt64)to from:(UInt64)from count:(UInt64)count;
@@ -128,7 +127,7 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
 
 - (Bytes)at:(UInt64)offset count:(UInt64)count
 {
-    if (offset > PAGE || count > PAGE - offset) { [Kernel stopForBadPage]; }
+    if (offset > PAGE || count > PAGE - offset) { [Stop because:@"kfree"]; }
     return (Bytes){.place = self.place + offset};
 }
 
@@ -174,7 +173,7 @@ const UInt64 TOP = 0x80000000 + 128 * 1024 * 1024;
 + (void)give:(Page)page
 {
     UInt64 place = page.place;
-    if (place % PAGE != 0 || place < [Kernel end] || place >= TOP) { [Kernel stopForBadPage]; }
+    if (place % PAGE != 0 || place < [Kernel end] || place >= TOP) { [Stop because:@"kfree"]; }
     // junk, so that who still uses it notices
     [page fill:1];
     Lock lock = {.place = [Kernel pagesLock]};

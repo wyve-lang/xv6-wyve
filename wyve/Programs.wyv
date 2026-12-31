@@ -7,12 +7,8 @@
 #import "Logs.wyv"
 #import "Pages.wyv"
 #import "Processes.wyv"
+#import "Stop.wyv"
 #import "Tables.wyv"
-
-@interface ProgramMemory : CLibrary
-@symbol("program_panic")
-+ (void)stopForMissingPage;
-@end
 
 /// The begin of a program's file, an ELF file, and of each of its parts
 const UInt64 PROGRAM_MAGIC = 0x464c457f;
@@ -44,7 +40,7 @@ const UInt64 SECOND_ARGUMENT = 120;
 {
     for (UInt64 done = 0; done < count; done += PAGE) {
         Page page = [Tables pageIn:table for:(Address){.value = address + done}];
-        if (![page isThere]) { [ProgramMemory stopForMissingPage]; }
+        if (![page isThere]) { [Stop because:@"loadseg: address should exist"]; }
         UInt64 part = count - done < PAGE ? count - done : PAGE;
         Buffer buffer = {.isOfProcess = NO, .place = page.place};
         if ([Inodes read:inode to:buffer from:start + done count:part] != (Int64)part) { return NO; }

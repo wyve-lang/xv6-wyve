@@ -1,0 +1,85 @@
+// How the kernel stops when it finds that something cannot be. In place of xv6's `panic`. It needs no lock and no other part of the kernel, so
+// that each of them can use it.
+
+@interface StopMemory : CLibrary
+@symbol("stop_place")
++ (UInt64)place;
+@end
+
+@interface StopWords : Device
+@property UInt32 isStopping;    // no lock can be trusted from here on
+@property UInt32 hasStopped;    // nobody writes anything any more
+@end
+
+/// Where the serial port is
+const UInt64 PORT = 0x10000000;
+
+@interface PortBytes : Device
+@property Byte letter;          // writing it sends one, and reading it takes one that came
+@property Byte interrupts;
+@property Byte queue;           // reading it says that the interrupt was seen
+@property Byte line;
+@offset(5)
+@property Byte state;
+@end
+
+/// Of `state`
+const UInt64 ONE_CAME = 1;
+const UInt64 ONE_CAN_GO = 32;
+
+@interface Port
+/// Sends one letter as soon as it can go. Nobody may come in between.
++ (void)send:(Byte)letter;
+@end
+
+@interface Stop
+/// Is somebody about to stop the kernel?
++ (BOOL)isNear;
+/// It does not return if somebody has done so.
++ (void)check;
+/// Prints why, and ends everything.
++ (void)because:(String *)reason;
+@end
+
+@implementation Port
+
++ (void)send:(Byte)letter
+{
+    PortBytes *port = [PortBytes at:PORT];
+    while ((port.state & ONE_CAN_GO) == 0) { }
+    port.letter = letter;
+}
+
+@end
+
+@implementation Stop
+
++ (BOOL)isNear
+{
+    StopWords *words = [StopWords at:[StopMemory place]];
+    return words.isStopping != 0;
+}
+
++ (void)check
+{
+    StopWords *words = [StopWords at:[StopMemory place]];
+    while (words.hasStopped != 0) { }
+}
+
++ (void)print:(String *)text
+{
+    for (Byte letter in text) { [Port send:letter]; }
+}
+
++ (void)because:(String *)reason
+{
+    StopWords *words = [StopWords at:[StopMemory place]];
+    words.isStopping = 1;
+    [Stop print:@"panic: "];
+    [Stop print:reason];
+    [Stop print:@"\n"];
+    words.hasStopped = 1;
+    [Stop check];
+}
+
+@end

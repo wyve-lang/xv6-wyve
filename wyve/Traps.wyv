@@ -11,9 +11,11 @@
 #import "Locks.wyv"
 #import "Logs.wyv"
 #import "Pages.wyv"
+#import "Printer.wyv"
 #import "Processes.wyv"
 #import "Programs.wyv"
 #import "Space.wyv"
+#import "Stop.wyv"
 #import "Tables.wyv"
 
 /// kernel/registers.S
@@ -55,27 +57,13 @@
 + (void)leaveTo:(UInt64)table;
 @end
 
-/// What is still in C: what is printed.
 @interface TrapMemory : CLibrary
-@symbol("trap_unknown")
-+ (void)sayUnknown:(UInt64)device;
-@symbol("trap_unexpected")
-+ (void)sayUnexpected:(UInt64)cause at:(UInt64)next value:(UInt64)value of:(UInt64)process;
 /// Where the path of the first program is, and the list of what it gets
 @symbol("trap_first_path")
 + (UInt64)firstPath;
 @symbol("trap_first_list")
 + (UInt64)firstList;
-@symbol("trap_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 NOT_OF_A_PROGRAM = 0;
-const UInt64 NOT_OF_THE_KERNEL = 1;
-const UInt64 INTERRUPTED_TWICE = 2;
-const UInt64 KERNEL_DID_WRONG = 3;
-const UInt64 NO_FIRST_PROGRAM = 4;
-const UInt64 CAME_BACK = 5;
 
 /// Bits of the status
 const UInt64 INTERRUPTS_AFTER = 1 << 5;
@@ -145,7 +133,12 @@ const UInt64 THREE_LEVELS = 8 << 60;
     } else if (device == OF_THE_DISK) {
         [Drive interrupted];
     } else {
-        [TrapMemory sayUnknown:device];
+        [Printer together:^{
+            [Printer print:@"unexpected interrupt irq="];
+            [Printer number:device];
+            [Printer print:@"\n"];
+            return 0;
+        }];
     }
     [Interrupts complete:device on:processor];
     return YES;
@@ -183,9 +176,19 @@ const UInt64 THREE_LEVELS = 8 << 60;
     if ([process isKilled]) { [Families endWith:0xffffffff]; }
 }
 
++ (UInt64)sayWhere
+{
+    [Printer print:@"sepc="];
+    [Printer place:[Registers next]];
+    [Printer print:@" stval="];
+    [Printer place:[Registers value]];
+    [Printer print:@"\n"];
+    return 0;
+}
+
 + (UInt64)ofProgram
 {
-    if (([Registers status] & IN_KERNEL) != 0) { [TrapMemory stopFor:NOT_OF_A_PROGRAM]; }
+    if (([Registers status] & IN_KERNEL) != 0) { [Stop because:@"usertrap: not from user mode"]; }
     [Registers trapInKernel];
     Process me = [Process running];
     KinWords *kin = [KinWords at:me.place];
@@ -200,7 +203,15 @@ const UInt64 THREE_LEVELS = 8 << 60;
         [Processors letInterruptsCome];
         [Calls answer];
     } else if (![Traps serve:cause] && ![Traps gives:me for:cause]) {
-        [TrapMemory sayUnexpected:cause at:[Registers next] value:[Registers value] of:me.place];
+        UInt64 number = [me number];
+        [Printer together:^{
+            [Printer print:@"usertrap(): unexpected scause "];
+            [Printer place:cause];
+            [Printer print:@" pid="];
+            [Printer number:number];
+            [Printer print:@"\n            "];
+            return [Traps sayWhere];
+        }];
         [Processes kill:me];
     }
     [Traps endIfKilled:me];
@@ -214,11 +225,16 @@ const UInt64 THREE_LEVELS = 8 << 60;
     UInt64 next = [Registers next];
     UInt64 status = [Registers status];
     UInt64 cause = [Registers cause];
-    if ((status & IN_KERNEL) == 0) { [TrapMemory stopFor:NOT_OF_THE_KERNEL]; }
-    if ([Processors interruptsAreOn] != 0) { [TrapMemory stopFor:INTERRUPTED_TWICE]; }
+    if ((status & IN_KERNEL) == 0) { [Stop because:@"kerneltrap: not from supervisor mode"]; }
+    if ([Processors interruptsAreOn] != 0) { [Stop because:@"kerneltrap: interrupts enabled"]; }
     if (![Traps serve:cause]) {
-        [TrapMemory sayUnexpected:cause at:next value:[Registers value] of:0];
-        [TrapMemory stopFor:KERNEL_DID_WRONG];
+        [Printer together:^{
+            [Printer print:@"scause="];
+            [Printer place:cause];
+            [Printer print:@" "];
+            return [Traps sayWhere];
+        }];
+        [Stop because:@"kerneltrap"];
     }
     if (cause == OF_THE_CLOCK && [Process running].place != 0) { [Processes yield]; }
     // others may have had their traps meanwhile
@@ -234,7 +250,7 @@ const UInt64 THREE_LEVELS = 8 << 60;
     [Logs startAt:disk.logStart of:FIRST_DISK];
     [Inodes reclaimOf:FIRST_DISK];
     Int64 count = [Programs run:[TrapMemory firstPath] with:[TrapMemory firstList]];
-    if (count < 0) { [TrapMemory stopFor:NO_FIRST_PROGRAM]; }
+    if (count < 0) { [Stop because:@"exec"]; }
     ProcessOwnWords *words = [ProcessOwnWords at:[Process running].place];
     Word *answer = [Word at:words.frame + ARGUMENTS];
     answer.value = (UInt64)count;
@@ -248,7 +264,7 @@ const UInt64 THREE_LEVELS = 8 << 60;
     if ([Families startsSystem:me]) { [Traps startSystem]; }
     [Traps prepare:me];
     [Registers leaveTo:[Traps registerFor:me]];
-    [TrapMemory stopFor:CAME_BACK];
+    [Stop because:@"forkret"];
 }
 
 @end

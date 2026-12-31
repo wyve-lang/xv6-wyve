@@ -3,6 +3,7 @@
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "SleepLocks.wyv"
+#import "Stop.wyv"
 
 /// What xv6 has in C: the memory for the blocks.
 @interface Disk : CLibrary
@@ -16,18 +17,10 @@
 + (UInt64)placeOf:(UInt64)index;
 @symbol("blocks_count")
 + (UInt64)count;
-@symbol("blocks_name")
-+ (UInt64)name;
-@symbol("blocks_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
 
 /// How many bytes a block has
 const UInt64 BLOCK = 1024;
-
-const UInt64 NONE_IS_FREE = 0;
-const UInt64 WRITTEN_BY_ANOTHER = 1;
-const UInt64 GIVEN_BY_ANOTHER = 2;
 
 /// xv6's `struct buf`, but for its bytes
 @interface BlockWords : Device
@@ -100,14 +93,14 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 
 + (void)start
 {
-    [Locks start:[Blocks lock] named:[Disk name]];
+    [Locks start:[Blocks lock]];
     UInt64 ends = [Disk ends];
     BlockWords *list = [BlockWords at:ends];
     list.newer = ends;
     list.older = ends;
     for (UInt64 i = 0; i < [Disk count]; i++) {
         Block block = {.place = [Disk placeOf:i]};
-        [SleepLocks start:[block lock] named:[Disk name]];
+        [SleepLocks start:[block lock]];
         [Blocks putFirst:block.place];
     }
 }
@@ -178,7 +171,7 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 {
     Lock lock = [Blocks lock];
     UInt64 place = [lock hold:^{ return [Blocks find:number of:disk]; }];
-    if (place == 0) { [Disk stopFor:NONE_IS_FREE]; }
+    if (place == 0) { [Stop because:@"bget: no buffers"]; }
     Block block = {.place = place};
     [SleepLocks take:[block lock]];
     BlockWords *words = [BlockWords at:place];
@@ -199,13 +192,13 @@ const UInt64 GIVEN_BY_ANOTHER = 2;
 
 + (void)write:(Block)block
 {
-    if (![SleepLocks has:[block lock]]) { [Disk stopFor:WRITTEN_BY_ANOTHER]; }
+    if (![SleepLocks has:[block lock]]) { [Stop because:@"bwrite"]; }
     [Drive move:[block bytes] count:BLOCK sector:[block number] * (BLOCK / SECTOR) writing:YES];
 }
 
 + (void)give:(Block)block
 {
-    if (![SleepLocks has:[block lock]]) { [Disk stopFor:GIVEN_BY_ANOTHER]; }
+    if (![SleepLocks has:[block lock]]) { [Stop because:@"brelse"]; }
     [SleepLocks give:[block lock]];
     Lock lock = [Blocks lock];
     UInt64 place = block.place;

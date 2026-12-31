@@ -5,8 +5,7 @@
 /// xv6's `struct sleeplock`
 @interface SleepLockWords : Device
 @property UInt32 isTaken;
-@offset(32)
-@property UInt64 name;
+@offset(40)
 @property UInt32 process;
 @end
 
@@ -18,7 +17,7 @@
 @end
 
 @interface SleepLocks
-+ (void)start:(SleepLock)lock named:(UInt64)name;
++ (void)start:(SleepLock)lock;
 + (void)take:(SleepLock)lock;
 + (void)give:(SleepLock)lock;
 /// Has the process that is running taken it?
@@ -33,11 +32,10 @@
 
 @implementation SleepLocks
 
-+ (void)start:(SleepLock)lock named:(UInt64)name
++ (void)start:(SleepLock)lock
 {
-    [Locks start:[lock lock] named:name];
+    [Locks start:[lock lock]];
     SleepLockWords *words = [SleepLockWords at:lock.place];
-    words.name = name;
     words.isTaken = 0;
     words.process = 0;
 }

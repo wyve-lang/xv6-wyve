@@ -6,8 +6,6 @@
 @interface ClockMemory : CLibrary
 @symbol("clock_place")
 + (UInt64)place;
-@symbol("clock_name")
-+ (UInt64)name;
 @end
 
 @interface ClockWords : Device
@@ -33,7 +31,7 @@ const UInt64 WAS_KILLED = 2;
 
 + (Lock)lock { return (Lock){.place = [ClockMemory place]}; }
 
-+ (void)start { [Locks start:[Clock lock] named:[ClockMemory name]]; }
++ (void)start { [Locks start:[Clock lock]]; }
 
 /// Only for who has the lock, as the next two.
 + (UInt64)add

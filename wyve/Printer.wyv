@@ -1,0 +1,67 @@
+// What the kernel itself prints. In place of xv6's `printk.c`.
+#import "Locks.wyv"
+#import "Pages.wyv"
+#import "Serial.wyv"
+#import "Stop.wyv"
+
+@interface PrinterMemory : CLibrary
+@symbol("printer_place")
++ (UInt64)place;
+@end
+
+@interface Printer
++ (void)start;
+/// Nothing that others print comes between what the work prints.
++ (void)together:(UInt64 (^)(void))work;
++ (void)print:(String *)text;
+/// Up to a byte that is 0, or `most` of them
++ (void)print:(Bytes)text most:(UInt64)most;
++ (void)number:(UInt64)number;
+/// To the base 16, with `0x` before it
++ (void)place:(UInt64)number;
+@end
+
+@implementation Printer
+
++ (void)start { [Locks start:(Lock){.place = [PrinterMemory place]}]; }
+
++ (void)together:(UInt64 (^)(void))work
+{
+    if ([Stop isNear]) {
+        work();
+        return;
+    }
+    Lock lock = {.place = [PrinterMemory place]};
+    [lock hold:work];
+}
+
++ (void)print:(String *)text
+{
+    for (Byte letter in text) { [Serial sendNow:letter]; }
+}
+
++ (void)print:(Bytes)text most:(UInt64)most
+{
+    for (UInt64 i = 0; i < most && [text byteAt:i] != 0; i++) { [Serial sendNow:[text byteAt:i]]; }
+}
+
++ (void)number:(UInt64)number base:(UInt64)base
+{
+    UInt64 first = 1;
+    while (number / first >= base) { first *= base; }
+    while (first > 0) {
+        UInt64 digit = number / first % base;
+        [Serial sendNow:digit < 10 ? 48 + digit : 87 + digit];
+        first /= base;
+    }
+}
+
++ (void)number:(UInt64)number { [Printer number:number base:10]; }
+
++ (void)place:(UInt64)number
+{
+    [Printer print:@"0x"];
+    [Printer number:number base:16];
+}
+
+@end

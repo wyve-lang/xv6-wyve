@@ -34,7 +34,7 @@ const UInt64 FAR = NO_USE - 1;
 
 @interface Pipes
 /// The place of a new one, or 0 if there is no page left.
-+ (UInt64)startNamed:(UInt64)name;
++ (UInt64)start;
 + (void)close:(Pipe)pipe writing:(BOOL)writing;
 /// How many bytes were written or read, or -1.
 + (Int64)write:(Pipe)pipe from:(Address)address count:(Int64)count;
@@ -55,12 +55,12 @@ const UInt64 FAR = NO_USE - 1;
 
 @implementation Pipes
 
-+ (UInt64)startNamed:(UInt64)name
++ (UInt64)start
 {
     Page page = [Pages take];
     if (![page isThere]) { return 0; }
     Pipe pipe = {.place = page.place};
-    [Locks start:[pipe lock] named:name];
+    [Locks start:[pipe lock]];
     PipeWords *words = [PipeWords at:pipe.place];
     words.taken = 0;
     words.put = 0;

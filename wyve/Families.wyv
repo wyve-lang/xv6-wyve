@@ -5,24 +5,17 @@
 #import "Locks.wyv"
 #import "Pages.wyv"
 #import "Processes.wyv"
+#import "Stop.wyv"
 #import "Tables.wyv"
 
 @interface FamilyMemory : CLibrary
 /// Where the kernel has `FamilyWords`
 @symbol("family_place")
 + (UInt64)place;
-@symbol("family_name")
-+ (UInt64)name;
 /// Where a new process begins, in the kernel
 @symbol("family_begin")
 + (UInt64)begin;
-@symbol("family_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 FIRST_ENDS = 0;
-const UInt64 RUNS_AFTER_ITS_END = 1;
-const UInt64 NO_PAGE_FOR_A_STACK = 2;
 
 const UInt32 IS_FREE = 0;
 const UInt32 IS_MADE = 1;
@@ -85,13 +78,13 @@ const UInt64 ALL_RUN = 1 << 41;
 
 + (void)start
 {
-    [Locks start:[Families lock] named:[FamilyMemory name]];
-    [Locks start:[Families numbersLock] named:[FamilyMemory name]];
+    [Locks start:[Families lock]];
+    [Locks start:[Families numbersLock]];
     FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
     words.nextNumber = 1;
     for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
         Process process = [Processes at:i];
-        [Locks start:[process lock] named:[FamilyMemory name]];
+        [Locks start:[process lock]];
         ProcessWords *state = [ProcessWords at:process.place];
         state.state = IS_FREE;
         KinWords *kin = [KinWords at:process.place];
@@ -103,7 +96,7 @@ const UInt64 ALL_RUN = 1 << 41;
 {
     for (UInt64 i = 0; i < MOST_PROCESSES; i++) {
         Page page = [Pages take];
-        if (![page isThere]) { [FamilyMemory stopFor:NO_PAGE_FOR_A_STACK]; }
+        if (![page isThere]) { [Stop because:@"kalloc"]; }
         [Tables mapKernel:(Address){.value = [Families stackOf:i]} to:page size:PAGE in:table with:READS | WRITES];
     }
 }
@@ -310,7 +303,7 @@ const UInt64 ALL_RUN = 1 << 41;
 {
     Process me = [Process running];
     FamilyWords *words = [FamilyWords at:[FamilyMemory place]];
-    if (me.place == words.first) { [FamilyMemory stopFor:FIRST_ENDS]; }
+    if (me.place == words.first) { [Stop because:@"init exiting"]; }
     [Files leaveAllOf:me];
 
     // These two locks are not one inside of the other, so `hold:` does not do. The parent is woken before this one has ended, and must not
@@ -327,7 +320,7 @@ const UInt64 ALL_RUN = 1 << 41;
     state.state = HAS_ENDED;
     [Locks give:families];
     [Processes letOthersRun];
-    [FamilyMemory stopFor:RUNS_AFTER_ITS_END];
+    [Stop because:@"zombie exit"];
 }
 
 /// For who has the lock of the child, too: its number if it has ended, and then it is cleared away.

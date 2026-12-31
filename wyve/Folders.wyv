@@ -6,6 +6,7 @@
 #import "Logs.wyv"
 #import "Pages.wyv"
 #import "Processes.wyv"
+#import "Stop.wyv"
 
 const UInt64 ENTRY = 16;
 const UInt64 MOST_OF_A_NAME = 14;
@@ -40,14 +41,6 @@ const UInt64 FIRST_FOLDER = 1;
 @offset(336)
 @property UInt64 folder;
 @end
-
-@interface FolderMemory : CLibrary
-@symbol("folder_panic")
-+ (void)stopFor:(UInt64)reason;
-@end
-
-const UInt64 LOOKS_IN_A_FILE = 0;
-const UInt64 FOLDER_WITH_A_HOLE = 1;
 
 @interface Folders
 /// Where the entry is, times 65536, and the number of its inode, or 0 if there is none. Only for who has the folder, as the next.
@@ -120,12 +113,12 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
 + (UInt64)search:(Name)name in:(Inode)folder orFree:(BOOL)orFree
 {
     Record record = [folder record];
-    if ([record kind] != FOLDER) { [FolderMemory stopFor:LOOKS_IN_A_FILE]; }
+    if ([record kind] != FOLDER) { [Stop because:@"dirlookup not DIR"]; }
     UInt64 size = [record size];
     UInt64 disk = [folder disk];
     for (UInt64 start = 0; start < size; start += BLOCK) {
         UInt64 number = [Inodes blockAt:start / BLOCK of:folder making:NO];
-        if (number == 0) { [FolderMemory stopFor:FOLDER_WITH_A_HOLE]; }
+        if (number == 0) { [Stop because:@"dirlookup read"]; }
         UInt64 count = (size - start < BLOCK ? size - start : BLOCK) / ENTRY;
         UInt64 found = [Blocks with:number of:disk do:^(Block block) {
             for (UInt64 i = 0; i < count; i++) {
@@ -182,14 +175,14 @@ const UInt64 FOLDER_WITH_A_HOLE = 1;
 + (UInt64)inodeAt:(UInt64)offset in:(Inode)folder
 {
     UInt64 number = [Inodes blockAt:offset / BLOCK of:folder making:NO];
-    if (number == 0) { [FolderMemory stopFor:FOLDER_WITH_A_HOLE]; }
+    if (number == 0) { [Stop because:@"dirlookup read"]; }
     return [Blocks with:number of:[folder disk] do:^(Block block) { return [[block bytes] halfAt:offset % BLOCK]; }];
 }
 
 + (void)clear:(UInt64)offset in:(Inode)folder
 {
     UInt64 number = [Inodes blockAt:offset / BLOCK of:folder making:NO];
-    if (number == 0) { [FolderMemory stopFor:FOLDER_WITH_A_HOLE]; }
+    if (number == 0) { [Stop because:@"dirlookup read"]; }
     [Blocks with:number of:[folder disk] do:^(Block block) {
         [[[block bytes] after:offset % BLOCK] clear:ENTRY];
         [Logs write:block];

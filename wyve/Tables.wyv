@@ -3,6 +3,7 @@
 // A table is a page of 512 entries of 8 bytes. There are three levels, and an address has 9 bits for the entry in each and 12 for the byte
 // in its page. An entry has the place of the next table, or of the memory itself, and what may be done with it.
 #import "Pages.wyv"
+#import "Stop.wyv"
 
 /// What stays in C for now, and what the linker knows.
 @interface Machine : CLibrary
@@ -10,20 +11,7 @@
 + (UInt64)textEnd;
 @symbol("kernel_trampoline")
 + (UInt64)trampoline;
-/// Stops everything, and says why: the texts are in kernel/wyve.c
-@symbol("tables_panic")
-+ (void)stopFor:(UInt64)reason;
 @end
-
-const UInt64 NO_SUCH_ADDRESS = 0;
-const UInt64 ADDRESS_IN_A_PAGE = 1;
-const UInt64 SIZE_IN_A_PAGE = 2;
-const UInt64 SIZE_OF_NOTHING = 3;
-const UInt64 THERE_ALREADY = 4;
-const UInt64 UNMAPPED_IN_A_PAGE = 5;
-const UInt64 STILL_MAPPED = 6;
-const UInt64 NOTHING_TO_CLEAR = 7;
-const UInt64 NO_ROOM_FOR_KERNEL = 8;
 
 /// One more than the last address there is
 const UInt64 END = 1 << 38;
@@ -168,7 +156,7 @@ const UInt64 USER = 16;
 
 + (Slot)slotIn:(Table)table for:(Address)address making:(BOOL)making
 {
-    if (address.value >= END) { [Machine stopFor:NO_SUCH_ADDRESS]; }
+    if (address.value >= END) { [Stop because:@"walk"]; }
     Table at = table;
     for (UInt64 shift = 30; shift > 12; shift -= 9) {
         Slot slot = [at slotAt:address.value >> shift];
@@ -205,14 +193,14 @@ const UInt64 USER = 16;
 
 + (BOOL)map:(Address)address size:(UInt64)size to:(Page)first in:(Table)table with:(UInt64)flags
 {
-    if ([address offset] != 0) { [Machine stopFor:ADDRESS_IN_A_PAGE]; }
-    if (size % PAGE != 0) { [Machine stopFor:SIZE_IN_A_PAGE]; }
-    if (size == 0) { [Machine stopFor:SIZE_OF_NOTHING]; }
+    if ([address offset] != 0) { [Stop because:@"mappages: va not aligned"]; }
+    if (size % PAGE != 0) { [Stop because:@"mappages: size not aligned"]; }
+    if (size == 0) { [Stop because:@"mappages: size"]; }
     for (UInt64 done = 0; done < size; done += PAGE) {
         Slot slot = [Tables slotIn:table for:[address after:done] making:YES];
         if (![slot isThere]) { return NO; }
         Entry before = [slot entry];
-        if ([before isValid]) { [Machine stopFor:THERE_ALREADY]; }
+        if ([before isValid]) { [Stop because:@"mappages: remap"]; }
         Page page = {.place = first.place + done};
         [slot put:[Entry to:page with:flags]];
     }
@@ -221,7 +209,7 @@ const UInt64 USER = 16;
 
 + (void)unmap:(Address)address pages:(UInt64)pages in:(Table)table giving:(BOOL)giving
 {
-    if ([address offset] != 0) { [Machine stopFor:UNMAPPED_IN_A_PAGE]; }
+    if ([address offset] != 0) { [Stop because:@"uvmunmap: not aligned"]; }
     for (UInt64 i = 0; i < pages; i++) {
         Slot slot = [Tables slotIn:table for:[address after:i * PAGE] making:NO];
         // a process may have asked for memory that it never used
@@ -236,7 +224,7 @@ const UInt64 USER = 16;
 + (void)close:(Address)address in:(Table)table
 {
     Slot slot = [Tables slotIn:table for:address making:NO];
-    if (![slot isThere]) { [Machine stopFor:NOTHING_TO_CLEAR]; }
+    if (![slot isThere]) { [Stop because:@"uvmclear"]; }
     Entry entry = [slot entry];
     [slot put:(Entry){.bits = entry.bits & ~USER}];
 }
@@ -302,7 +290,7 @@ const UInt64 USER = 16;
         Slot slot = [table slotAt:i];
         Entry entry = [slot entry];
         if (![entry isValid]) { continue; }
-        if ([entry may:READS | WRITES | RUNS]) { [Machine stopFor:STILL_MAPPED]; }
+        if ([entry may:READS | WRITES | RUNS]) { [Stop because:@"freewalk: leaf"]; }
         Page below = [entry page];
         [Tables giveTables:(Table){.place = below.place}];
         [slot put:(Entry){.bits = 0}];
@@ -397,7 +385,7 @@ const UInt64 USER = 16;
 
 + (void)mapKernel:(Address)address to:(Page)first size:(UInt64)size in:(Table)table with:(UInt64)flags
 {
-    if (![Tables map:address size:size to:first in:table with:flags]) { [Machine stopFor:NO_ROOM_FOR_KERNEL]; }
+    if (![Tables map:address size:size to:first in:table with:flags]) { [Stop because:@"kvmmap"]; }
 }
 
 /// The kernel sees it where it is.

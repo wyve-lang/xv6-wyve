@@ -1,0 +1,88 @@
+// What each processor does first, after kernel/start.c. In place of xv6's `main.c`.
+#import "Blocks.wyv"
+#import "Clock.wyv"
+#import "Console.wyv"
+#import "Drive.wyv"
+#import "Families.wyv"
+#import "Files.wyv"
+#import "Inodes.wyv"
+#import "Interrupts.wyv"
+#import "Pages.wyv"
+#import "Printer.wyv"
+#import "Tables.wyv"
+#import "Traps.wyv"
+#import "Turns.wyv"
+
+@interface StartMemory : CLibrary
+@symbol("start_place")
++ (UInt64)place;
+/// kernel/registers.S: from here on the processor sees the memory by this table.
+@symbol("use_table")
++ (void)useTable:(UInt64)table;
+@end
+
+@interface StartWords : Device
+@property UInt64 table;         // the one of the kernel
+@property UInt32 isReady;       // the first processor has done what is for all
+@end
+
+@interface Start
++ (void)main;
+@end
+
+@implementation Start
+
+/// What each processor has of its own
++ (void)processor:(UInt64)processor
+{
+    StartWords *words = [StartWords at:[StartMemory place]];
+    [StartMemory useTable:THREE_LEVELS | words.table >> 12];
+    [Traps start];
+    [Interrupts startOn:processor];
+}
+
++ (void)first
+{
+    [Console start];
+    [Printer start];
+    [Printer print:@"\nxv6 kernel is booting\n\n"];
+    [Pages start];
+    Table table = [Tables kernel];
+    [Families mapStacksIn:table];
+    StartWords *words = [StartWords at:[StartMemory place]];
+    words.table = table.place;
+    [Families start];
+    [Clock start];
+    [Interrupts start];
+    [Start processor:0];
+    [Blocks start];
+    [Inodes start];
+    [Files start];
+    [Drive start];
+    [Families makeFirst];
+    [DriveMemory finishBefore];
+    words.isReady = 1;
+}
+
++ (void)another:(UInt64)processor
+{
+    StartWords *words = [StartWords at:[StartMemory place]];
+    while (words.isReady == 0) { }
+    [DriveMemory finishBefore];
+    [Printer together:^{
+        [Printer print:@"hart "];
+        [Printer number:processor];
+        [Printer print:@" starting\n"];
+        return 0;
+    }];
+    [Start processor:processor];
+}
+
++ (void)main
+{
+    UInt64 processor = [Registers processor];
+    if (processor == 0) { [Start first]; } else { [Start another:processor]; }
+    [Turns go];
+}
+
+@end
